@@ -531,7 +531,7 @@ TEST_CASE("product by a constant or zero does not read the unwritten prdidx entr
 // b = (1 + s)^2 with s = 0.7 (x_1 + ... + x_nv): exact coefficients are known, and the
 // powers of b - 1 cancel strongly. Summing them lost 8 digits at order 24. (With s the
 // plain sum, all terms are integers below 2^53 and the division has no roundoff to lose.)
-TEST_CASE("division and log keep their digits at high order", "[numeric]") {
+TEST_CASE("division and log and sqrt keep their digits at high order", "[numeric]") {
     const int cases[][2] = {{1, 24}, {2, 20}, {3, 14}};   // {variables, order}
     for (const auto& vo : cases) {
         const int nv = vo[0], order = vo[1];
@@ -540,8 +540,9 @@ TEST_CASE("division and log keep their digits at high order", "[numeric]") {
             NDA s(0.0);
             for (int i = 0; i < nv; ++i) s = s + 0.7 * da::da_base(i);
             NDA b = 1.0 + 2.0 * s + s * s;
-            NDA inv = 1.0 / b, lg = da::log(b), quot = (1.0 + s) / b;
-            double err_inv = 0, err_log = 0, err_quot = 0;
+            NDA inv = 1.0 / b, lg = da::log(b), quot = (1.0 + s) / b,
+                rinv = da::sqrt(inv);
+            double err_inv = 0, err_log = 0, err_quot = 0, err_sqrt = 0;
             std::vector<int> c(nv);
             const auto n = da::da_current_env().layout().full_len();
             for (unsigned i = 1; i < n; ++i) {
@@ -553,15 +554,19 @@ TEST_CASE("division and log keep their digits at high order", "[numeric]") {
                 err_inv  = std::max(err_inv,  std::abs(inv.element(c)  / (m * (k + 1)) - 1));
                 err_log  = std::max(err_log,  std::abs(lg.element(c)   / (-2 * m / k) - 1));
                 err_quot = std::max(err_quot, std::abs(quot.element(c) / m - 1));
+                err_sqrt = std::max(err_sqrt, std::abs(rinv.element(c) / m - 1));
             }
             INFO("variables " << nv << ", order " << order);
             CHECK(err_inv < 1e-13);
             CHECK(err_log < 1e-13);
             CHECK(err_quot < 1e-12);
+            CHECK(err_sqrt < 1e-12);
 
             NDA a = b;                 // result slot = operand slot
             a = 1.0 / a;
             CHECK((a - inv).n_element() == 0);
+            a = da::sqrt(a);
+            CHECK((a - rinv).n_element() == 0);
         }
         da::da_clear();
     }
