@@ -744,3 +744,39 @@ TEST_CASE("atan2 and complex functions on the axes and at branch points", "[nume
     }
     da::da_clear();
 }
+
+// 0/b, the derivative of a constant and the like used to have length 0, and later
+// operations then dropped terms: 0/b - v gave 0.
+TEST_CASE("Zero results are ordinary zero vectors", "[numeric]") {
+    using C = std::complex<NDA>;
+    da::da_init(3, 2, 400);
+    {
+        const NDA x = da::da_base(0), v = 2.0 + x + x * x, none(0.0);
+        NDA reset = v;
+        reset.reset();
+        auto same = [](const NDA& a, const NDA& b) {
+            NDA d = a + (-1.0) * b;
+            return d.norm() < 1e-14;
+        };
+        for (NDA z : {0.0 / v, da::da_der(NDA(3.0), 0), reset}) {
+            CHECK(z.length() >= 1);
+            CHECK(same(z - v, -1.0 * v));
+            CHECK(same(v - z, v));
+            CHECK(same(z + v, v));
+            CHECK((z + 1.0).con() == 1.0);
+            CHECK((z - 1.0).con() == -1.0);
+            CHECK(da::exp(z).con() == 1.0);
+            CHECK(da::atan(z).iszero());
+            C (*const fs[])(const C&) = {da::exp, da::sqrt, da::log, da::asin, da::acos, da::atan,
+                                         da::asinh, da::acosh, da::atanh};
+            for (auto f : fs) {
+                const C a = f(C(z, v)), b = f(C(none, v)), c = f(C(v, z)), d = f(C(v, none));
+                CHECK(same(a.real(), b.real()));
+                CHECK(same(a.imag(), b.imag()));
+                CHECK(same(c.real(), d.real()));
+                CHECK(same(c.imag(), d.imag()));
+            }
+        }
+    }
+    da::da_clear();
+}

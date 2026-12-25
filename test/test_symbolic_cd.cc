@@ -555,6 +555,10 @@ TEST_CASE("Symbolic functions agree with the numeric ones at high order", "[symb
                 CHECK(residual(s.imag(), n.imag()) < 1e-11);
             }
         }
+        // A symbolic zero over a vector is an ordinary zero vector
+        const SDA zero = E(0) / v;
+        CHECK(zero.length() == 1);
+        CHECK((zero - v == -v));
         // Rational coefficients stay exact
         CHECK(da::atan(t).element_expr(std::vector<int>{3}) == E(-1) / E(3));
         CHECK(da::tanh(t).element_expr(std::vector<int>{5}) == E(2) / E(15));

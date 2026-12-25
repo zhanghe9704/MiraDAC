@@ -259,13 +259,13 @@ void ad_copy(Layout& layout, Pool<T>& pool, unsigned isrc, unsigned idst)
 }
 
 // ===========================================================================
-// ad_reset  (zero all coefficients, set length = 0)
+// ad_reset  (set to the constant 0: all coefficients zero, length = 1)
 // ===========================================================================
 template<class T>
 void ad_reset(Layout& layout, Pool<T>& pool, unsigned iv)
 {
     pool.zero_slot(pool.slot(iv));
-    pool.set_len(iv, 0);
+    pool.set_len(iv, 1);   // a DA vector always has its constant term
     (void)layout;
 }
 
@@ -330,8 +330,6 @@ void ad_sub(Layout& /*layout*/, Pool<T>& pool, unsigned idst, unsigned isrc)
     unsigned li   = pool.len(idst);
     unsigned lj   = pool.len(isrc);
 
-    if (li == 0 || lj == 0) return; // reference guard
-
     if (li < lj) {
         for (unsigned ii = 0; ii < li;  ++ii) v[ii] -= rhsv[ii];
         for (unsigned ii = li; ii < lj; ++ii) v[ii]  = -rhsv[ii];
@@ -359,6 +357,7 @@ template<class T>
 void ad_add_const(Layout& /*layout*/, Pool<T>& pool, unsigned iv, T r)
 {
     pool.slot(iv)[0] += r;
+    if (pool.len(iv) == 0) pool.set_len(iv, 1);
 }
 
 // ===========================================================================
