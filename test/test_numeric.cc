@@ -571,3 +571,59 @@ TEST_CASE("division and log and sqrt keep their digits at high order", "[numeric
         da::da_clear();
     }
 }
+
+// f(b0 + b1 s + b2 s^2) with s the sum of all variables: the coefficients of order k are
+// those of s^k in one variable (from 90-digit arithmetic) times a multinomial coefficient.
+// These functions summed a series, or divided large ones, whose terms cancel.
+TEST_CASE("exp, tanh, erf, atan and negative powers keep their digits at high order", "[numeric]") {
+    const int cases[][2] = {{3, 10}, {2, 16}, {1, 24}};   // {variables, order}
+    struct Row {
+        const char* name;
+        double b0, b1, b2;
+        NDA (*f)(const NDA&);
+        double ref[3];                                    // coefficient of s^order, per case
+    };
+    const Row rows[] = {
+        {"exp", 1, -6, -1, [](const NDA& v) { return da::exp(v); },
+         {-2.3176588637409145, -0.0049703456503337651, 4.258652193733895e-8}},
+        {"tanh", 3, -4, 3, [](const NDA& v) { return da::tanh(v); },
+         {0.96133864417865549, 3.1478264120873237, -8.628714794962446}},
+        {"erf", 3, -4, 3, [](const NDA& v) { return da::erf(v); },
+         {-17.746554956865159, 371.86107057093837, 18618.540136493979}},
+        {"atan", 1, -6, -1, [](const NDA& v) { return da::atan(v); },
+         {-241028.525, 427010895.0, 53968492125984.375}},
+        {"pow", 1, -1.75, 0.875, [](const NDA& v) { return da::pow(v, -8); },
+         {567823.40250396729, 10235006.065582165, 7247658.6266938038}},
+    };
+    for (int n = 0; n < 3; ++n) {
+        const int nv = cases[n][0], order = cases[n][1];
+        da::da_init(order, nv, 400);
+        {
+            NDA s(0.0);
+            for (int i = 0; i < nv; ++i) s = s + da::da_base(i);
+            auto& layout = da::da_current_env().layout();
+            for (const Row& row : rows) {
+                NDA g = row.f(row.b0 + row.b1 * s + row.b2 * s * s);
+                double err = 0;
+                for (unsigned i = layout.order_index()[order]; i < layout.full_len(); ++i) {
+                    std::vector<int> c = layout.orders(i);
+                    double m = 1;
+                    int k = 0;
+                    for (int e : c)
+                        for (int j = 1; j <= e; ++j) m *= double(++k) / j;
+                    err = std::max(err, std::abs(g.element(c) / (m * row.ref[n]) - 1));
+                }
+                INFO(row.name << ", variables " << nv << ", order " << order);
+                CHECK(err < 2e-12);
+            }
+
+            // Exact zeros of the odd functions, and large arguments.
+            NDA x = da::da_base(0);
+            for (const NDA& f : {da::tanh(x), da::atan(x), da::erf(x)})
+                CHECK(f.n_element() == (order + 1) / 2);
+            CHECK(da::tanh(800.0 + s).con() == 1.0);
+            CHECK(da::tanh(-800.0 + s).con() == -1.0);
+        }
+        da::da_clear();
+    }
+}

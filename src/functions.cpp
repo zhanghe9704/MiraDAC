@@ -2,7 +2,8 @@
  * @file functions.cpp
  * @brief Math functions for DAVector<double>.
  *
- * @details Ported from ref/tpsa/src/da.cc.  Algorithms are unchanged;
+ * @details Ported from ref/tpsa/src/da.cc.  Algorithms are unchanged, except
+ *   where a comment says so;
  *   only the API surface changes (namespace da, DAVector<double>/NDA,
  *   kernels take Layout+Pool instead of globals).
  */
@@ -115,6 +116,33 @@ NDA cos(const NDA& v) {
 }
 
 // ===========================================================================
+// Multiply (or divide) each monomial by its order; the constant term becomes 0.
+//
+// For g = F(v) this operator E gives E g = F'(v) E v. atan, tanh and erf evaluate the
+// right-hand side and divide by the order. Summing a series in v, or dividing sinh by
+// cosh, forms large terms that cancel, and loses digits at high order.
+// ===========================================================================
+static void mult_by_order(NDA& v) {
+    const unsigned int* oi = v.env_->layout().order_index();
+    double* p = v.env_->pool<double>().slot(v.slot_);
+    p[0] = 0.0;
+    for (unsigned i = 1, ord = 1; i < v.length(); ++i) {
+        if (i >= oi[ord+1]) ++ord;
+        p[i] *= ord;
+    }
+}
+
+static void div_by_order(NDA& v, double con) {
+    const unsigned int* oi = v.env_->layout().order_index();
+    double* p = v.env_->pool<double>().slot(v.slot_);
+    for (unsigned i = 1, ord = 1; i < v.length(); ++i) {
+        if (i >= oi[ord+1]) ++ord;
+        p[i] /= ord;
+    }
+    p[0] = con;
+}
+
+// ===========================================================================
 // tan
 // ===========================================================================
 NDA tan(const NDA& v) {
@@ -122,19 +150,14 @@ NDA tan(const NDA& v) {
 }
 
 // ===========================================================================
-// atan (port of da.cc atan — uses 4.4.34 / 4.4.42 from Abramowitz & Stegun)
+// atan
 // ===========================================================================
 NDA atan(const NDA& v) {
-    double da_cons = static_cast<double>(v.con());
-    NDA da_high = (v - da_cons) / (v * da_cons + 1.0);
-    NDA result(std::atan(da_cons));
-    NDA da_high2 = da_high * da_high;
-    for (double i = 1.0, j = -1.0; i < v.order() + 1; i += 2.0) {
-        j *= -1.0;
-        result += da_high * (j / i);
-        da_high *= da_high2;
-    }
-    return result;
+    NDA res = v;
+    mult_by_order(res);
+    res = res / (v * v + 1.0);
+    div_by_order(res, std::atan(static_cast<double>(v.con())));
+    return res;
 }
 
 // ===========================================================================
@@ -205,7 +228,21 @@ NDA cosh(const NDA& v) {
 // tanh
 // ===========================================================================
 NDA tanh(const NDA& v) {
-    return sinh(v) / cosh(v);
+    const double con = static_cast<double>(v.con());
+    NDA res = v;
+    mult_by_order(res);
+    if (con == 0.0) {
+        // keeps the exact zeros of an odd function
+        const NDA ch = cosh(v);
+        res = res / (ch * ch);
+    } else {
+        // 1/cosh^2 = 4q/(1+q)^2 with q = exp(-2|v|): neither overflows nor cancels
+        const NDA q = exp((con > 0 ? -2.0 : 2.0) * v);
+        const NDA r = 1.0 / (q + 1.0);
+        res = 4.0 * res * q * r * r;
+    }
+    div_by_order(res, std::tanh(con));
+    return res;
 }
 
 // ===========================================================================
@@ -274,8 +311,7 @@ NDA pow(const NDA& v, int order) {
             res.reset_const(std::numeric_limits<double>::infinity());
             return res;
         }
-        res = pow_pos(v, -order);
-        res = 1.0 / res;
+        res = pow_pos(1.0 / v, -order);   // not 1/v^n: dividing by v^n loses digits
     } else {
         res = pow_pos(v, order);
     }
@@ -302,24 +338,11 @@ NDA pow(const NDA& v, double order) {
 // ===========================================================================
 NDA erf(const NDA& v) {
     const double coef = 1.1283791670955125585607; // 2/sqrt(pi)
-    double cc = static_cast<double>(v.con());
-
-    // Need to import da::base but we access via current env
-    // Build base[0] manually: a DA var with constant cc
-    NDA da0;
-    {
-        auto& env = da_current_env();
-        da0.env_ = &env;
-        detail::ad_var(env.layout(), env.pool<double>(), da0.slot_, 0.0, 0u);
-    }
-
-    NDA dal = NDA(cc) + da0;
-    dal = exp(-1.0 * dal * dal);
-    dal = da_int(dal, 0);
-    NDA ada = v - NDA(cc);
-    NDA da_erf_result;
-    da_substitute(dal, 0, ada, da_erf_result);
-    return da_erf_result * coef + NDA(std::erf(cc));
+    NDA res = v;
+    mult_by_order(res);
+    res = coef * res * exp(-1.0 * v * v);
+    div_by_order(res, std::erf(static_cast<double>(v.con())));
+    return res;
 }
 
 // ===========================================================================

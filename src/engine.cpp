@@ -476,7 +476,7 @@ void ad_mult(Layout& layout, Pool<T>& pool,
 // the same series, but its large terms cancel and lose digits at high order.
 //
 // Numeric only. Symbolic coefficients have no roundoff, and this recurrence nests
-// their expressions, so ad_c_div, ad_log and ad_sqrt keep the power series for them.
+// their expressions, so the kernels keep the power series for them.
 // ===========================================================================
 static void solve_one_plus_x(const Layout& layout, const double* x, unsigned lx, double* f)
 {
@@ -493,6 +493,42 @@ static void solve_one_plus_x(const Layout& layout, const double* x, unsigned lx,
         for (unsigned j = 1; j < M; ++j)
             f[pidx[i][j]] -= f[i] * x[j];
     }
+}
+
+// ===========================================================================
+// solve_by_order  (g with g_0 = 1 and, for the homogeneous parts of order k >= 1,
+//                  k g_k = sum_{j=1..k} (a j + b (k-j)) u_j g_{k-j})
+//
+// The recurrence of g = exp(u) for a = 1, b = 0 and of g = (1 + u)^a for b = -1.
+// ig holds 1 and zeros on entry; the constant term of u is not used. Numeric only,
+// for the reasons given at solve_one_plus_x.
+// ===========================================================================
+static void solve_by_order(const Layout& layout, Pool<double>& pool, unsigned iu,
+                           double a, double b, unsigned ig)
+{
+    const unsigned int* oi   = layout.order_index();
+    unsigned int**      pidx = layout.prdidx();
+    const unsigned gnd = layout.max_order();
+    const double*  u   = pool.slot(iu);
+    const unsigned lu  = pool.len(iu);
+    double*        g   = pool.slot(ig);
+
+    for (unsigned ou = 1; ou <= gnd; ++ou)
+        for (unsigned j = oi[ou]; j < std::min(oi[ou+1], lu); ++j) g[j] = a * ou * u[j];
+    for (unsigned og = 1; og <= gnd; ++og) {
+        for (unsigned i = oi[og]; i < oi[og+1]; ++i) {
+            g[i] /= og;                 // every lower order has contributed: g[i] is final
+            if (g[i] == 0.0) continue;
+            for (unsigned ou = 1; ou + og <= gnd; ++ou) {
+                const double   c   = g[i] * (a * ou + b * og);
+                const unsigned end = std::min(oi[ou+1], lu);
+                for (unsigned j = oi[ou]; j < end; ++j) g[pidx[i][j]] += c * u[j];
+            }
+        }
+    }
+    unsigned len = layout.full_len();
+    while (len > 1 && scalar_is_near_zero(g[len-1])) --len;
+    pool.set_len(ig, len);
 }
 
 // ===========================================================================
@@ -714,39 +750,14 @@ void ad_sqrt(Layout& layout, Pool<T>& pool, unsigned iv, unsigned iret)
     unsigned gnd = layout.max_order();
 
     if constexpr (std::is_same_v<T, double>) {
-        // Order by order, for the reason given at solve_one_plus_x. With iv = x (1 + u)
-        // and E multiplying each monomial by its order, s = sqrt(1 + u) satisfies
-        // (1 + u) E s = s E u / 2, so
-        //   k s_k = sum_{j=1..k} (j/2 - (k-j)) u_j s_{k-j}   (homogeneous parts).
+        // iv = x (1 + u): (1 + u) E s = s E u / 2
         TempSlot<T> iu(pool);
         ad_copy(layout, pool, iv, iu);
         ad_div_c(layout, pool, iu, x);
-        const T* u = pool.slot(iu);
-        const unsigned lu = pool.len(iu);
-
-        const unsigned int* oi   = layout.order_index();
-        unsigned int**      pidx = layout.prdidx();
         ad_reset(layout, pool, iret);
-        T* s = pool.slot(iret);
-        s[0] = 1.0;
-        for (unsigned ju = 1; ju <= gnd; ++ju)
-            for (unsigned j = oi[ju]; j < std::min(oi[ju+1], lu); ++j) s[j] = 0.5 * ju * u[j];
-        for (unsigned os = 1; os <= gnd; ++os) {
-            for (unsigned i = oi[os]; i < oi[os+1]; ++i) {
-                s[i] /= os;             // every lower order has contributed: s[i] is final
-                if (s[i] == 0.0) continue;
-                for (unsigned ju = 1; ju + os <= gnd; ++ju) {
-                    const T c = s[i] * (0.5 * ju - os);
-                    const unsigned end = std::min(oi[ju+1], lu);
-                    for (unsigned j = oi[ju]; j < end; ++j) s[pidx[i][j]] += c * u[j];
-                }
-            }
-        }
-        const T sx = scalar_sqrt(x);
-        unsigned len = layout.full_len();
-        for (unsigned i = 0; i < len; ++i) s[i] *= sx;
-        while (len > 1 && scalar_is_near_zero(s[len-1])) --len;
-        pool.set_len(iret, len);
+        pool.slot(iret)[0] = 1.0;
+        solve_by_order(layout, pool, iu, 0.5, -1.0, iret);
+        ad_mult_const(layout, pool, iret, scalar_sqrt(x));
         return;
     }
 
@@ -790,6 +801,17 @@ void ad_exp(Layout& layout, Pool<T>& pool, unsigned iv, unsigned iret)
 {
     T ex = scalar_exp(pool.slot(iv)[0]);
     unsigned gnd = layout.max_order();
+
+    if constexpr (std::is_same_v<T, double>) {
+        // E g = g E u for g = exp(u)
+        TempSlot<T> iu(pool);
+        ad_copy(layout, pool, iv, iu);
+        ad_reset(layout, pool, iret);
+        pool.slot(iret)[0] = 1.0;
+        solve_by_order(layout, pool, iu, 1.0, 0.0, iret);
+        ad_mult_const(layout, pool, iret, ex);
+        return;
+    }
 
     TempSlot<T> itmp(pool);
     TempSlot<T> ip(pool);
