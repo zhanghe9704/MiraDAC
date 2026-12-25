@@ -148,7 +148,7 @@ def test_nda_complex_operators(xy):
     z = 0.5 - 2.0j
     assert_cnda(x + z, x + z.real, da.NDA(z.imag))
     assert_cnda(z + x, x + z.real, da.NDA(z.imag))
-    assert_cnda(x - z, x - z.real, da.NDA(z.imag))       # as da.h defines it
+    assert_cnda(x - z, x - z.real, da.NDA(-z.imag))
     assert_cnda(z - x, z.real - x, da.NDA(z.imag))
     assert_cnda(x * z, x * z.real, x * z.imag)
     assert_cnda(z * x, x * z.real, x * z.imag)

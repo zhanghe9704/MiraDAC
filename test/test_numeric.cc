@@ -780,3 +780,19 @@ TEST_CASE("Zero results are ordinary zero vectors", "[numeric]") {
     }
     da::da_clear();
 }
+
+TEST_CASE("Real vector and complex number: sum and difference", "[numeric]") {
+    da::da_init(2, 1, 100);
+    {
+        const NDA v = 2.0 + da::da_base(0);
+        const std::complex<double> c(1.0, 3.0);
+        const std::complex<NDA> d = v - c, r = c - v, s = v + c;
+        CHECK(d.real().con() == 1.0);
+        CHECK(d.imag().con() == -3.0);
+        CHECK(r.real().con() == -1.0);
+        CHECK(r.imag().con() == 3.0);
+        CHECK(s.real().con() == 3.0);
+        CHECK(s.imag().con() == 3.0);
+    }
+    da::da_clear();
+}

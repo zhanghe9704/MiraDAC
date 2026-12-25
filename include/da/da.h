@@ -110,7 +110,7 @@ inline std::complex<DAVector<T>> operator+(std::complex<double> c, const DAVecto
 }
 template<class T, typename std::enable_if<is_da_coeff<T>::value, int>::type = 0>
 inline std::complex<DAVector<T>> operator-(const DAVector<T>& v, std::complex<double> c) {
-    return std::complex<DAVector<T>>(v - c.real(), DAVector<T>(c.imag()));
+    return std::complex<DAVector<T>>(v - c.real(), DAVector<T>(-c.imag()));
 }
 template<class T, typename std::enable_if<is_da_coeff<T>::value, int>::type = 0>
 inline std::complex<DAVector<T>> operator-(std::complex<double> c, const DAVector<T>& v) {

@@ -103,7 +103,7 @@ near(c::CNDA, d::CNDA, tol=1e-13) = near(c, real(d), imag(d), tol)
         x, z = x1, 0.5 - 2.0im
         @test near(x + z, x + real(z), NDA(imag(z)))
         @test near(z + x, x + real(z), NDA(imag(z)))
-        @test near(x - z, x - real(z), NDA(imag(z)))    # as C++ da.h defines it
+        @test near(x - z, x - real(z), NDA(-imag(z)))
         @test near(z - x, real(z) - x, NDA(imag(z)))
         @test near(x * z, x * real(z), x * imag(z))
         @test near(z * x, x * real(z), x * imag(z))
