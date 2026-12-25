@@ -635,13 +635,9 @@ struct DAVector {
             vec.resize(len);
             SymEngine::Expression* p =
                 env_->template pool<SymEngine::Expression>().slot(slot_);
-            for (unsigned i = 0; i < len; ++i) {
-                if (!da::is_zero(p[i])) {
-                    vec[i].init(vars, {p[i].get_basic()});
-                } else {
-                    vec[i].init(vars, {SymEngine::Expression(0).get_basic()});
-                }
-            }
+            // cse: evaluate each shared subexpression once
+            for (unsigned i = 0; i < len; ++i)
+                vec[i].init(vars, {p[i].get_basic()}, true);
         }
     }
 
@@ -654,14 +650,8 @@ struct DAVector {
                 env_->template pool<SymEngine::Expression>().slot(slot_);
             std::vector<SymEngine::RCP<const SymEngine::Basic>> exprs;
             exprs.reserve(len);
-            for (unsigned i = 0; i < len; ++i) {
-                if (!da::is_zero(p[i])) {
-                    exprs.push_back(p[i].get_basic());
-                } else {
-                    exprs.push_back(SymEngine::Expression(0).get_basic());
-                }
-            }
-            v.init(vars, exprs);
+            for (unsigned i = 0; i < len; ++i) exprs.push_back(p[i].get_basic());
+            v.init(vars, exprs, true);   // cse: evaluate each shared subexpression once
         }
     }
 

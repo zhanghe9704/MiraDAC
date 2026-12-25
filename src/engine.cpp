@@ -463,22 +463,36 @@ void ad_mult(Layout& layout, Pool<T>& pool,
     T*       dv2 = pool.slot(dst);
     unsigned len = pool.len(dst);
     while (len > 1 &&
-           scalar_is_near_zero(dv2[len-1]))
+           dv2[len-1] == T{})
         --len;
     pool.set_len(dst, len);
 }
 
 // ===========================================================================
-// solve_one_plus_x  (in place: f with (1 + x) f = r; f holds r on entry)
+// Kernels of 1/f, sqrt, exp, log and tanh: each order follows from the lower ones.
 //
-// x[0] must be 0; f must hold full_len coefficients. Monomials are sorted by
-// order, so f[i] is final when the loop reaches it. Summing the powers of x gives
-// the same series, but its large terms cancel and lose digits at high order.
-//
-// Numeric only. Symbolic coefficients have no roundoff, and this recurrence nests
-// their expressions, so the kernels keep the power series for them.
+// Summing the power series of f(x0 (1 + x)) instead forms large terms that cancel, and
+// loses digits at high order. The same recurrences serve symbolic coefficients. There
+// they share subexpressions, and evaluating the result keeps the digits as well.
 // ===========================================================================
-static void solve_one_plus_x(const Layout& layout, const double* x, unsigned lx, double* f)
+
+// Sets the length to drop the trailing zeros of a full-length result. A symbolic
+// coefficient is only compared with 0: expanding it could take very long.
+template<class T>
+static void trim(const Layout& layout, Pool<T>& pool, unsigned iv)
+{
+    const T* v = pool.slot(iv);
+    unsigned len = layout.full_len();
+    while (len > 1 && v[len-1] == T{}) --len;
+    pool.set_len(iv, len);
+}
+
+template<class T>
+static T from_int(unsigned n) { return static_cast<T>(static_cast<int>(n)); }
+
+// f := f / (1 + x), order by order: f_k -= sum_{j>=1} x_j f_{k-j}. x_0 is not used.
+template<class T>
+static void solve_one_plus_x(const Layout& layout, const T* x, unsigned lx, T* f)
 {
     const unsigned int* oi   = layout.order_index();
     unsigned int**      pidx = layout.prdidx();
@@ -488,82 +502,79 @@ static void solve_one_plus_x(const Layout& layout, const double* x, unsigned lx,
     unsigned ord = 1;
     for (unsigned i = 1; i < oi[gnd]; ++i) {
         if (oi[ord+1] <= i) ++ord;
-        if (f[i] == 0.0) continue;
+        if (f[i] == T{}) continue;
         unsigned M = std::min(oi[gnd-ord+1], lx);
         for (unsigned j = 1; j < M; ++j)
             f[pidx[i][j]] -= f[i] * x[j];
     }
 }
 
-// ===========================================================================
-// solve_by_order  (g with g_0 = 1 and, for the homogeneous parts of order k >= 1,
-//                  k g_k = sum_{j=1..k} (a j + b (k-j)) u_j g_{k-j})
-//
-// The recurrence of g = exp(u) for a = 1, b = 0 and of g = (1 + u)^a for b = -1.
-// ig holds 1 and zeros on entry; the constant term of u is not used. Numeric only,
-// for the reasons given at solve_one_plus_x.
-// ===========================================================================
-static void solve_by_order(const Layout& layout, Pool<double>& pool, unsigned iu,
-                           double a, double b, unsigned ig)
+// g with g_0 = 1 and, for the homogeneous parts of order k >= 1,
+//     k g_k = sum_{j=1..k} (a j + b (k-j)) u_j g_{k-j}:
+// g = exp(u) for a = 1, b = 0 and g = (1 + u)^a for b = -1. u_0 is not used.
+// ig holds 1 and zeros on entry.
+template<class T>
+static void solve_by_order(const Layout& layout, Pool<T>& pool, unsigned iu,
+                           T a, T b, unsigned ig)
 {
     const unsigned int* oi   = layout.order_index();
     unsigned int**      pidx = layout.prdidx();
     const unsigned gnd = layout.max_order();
-    const double*  u   = pool.slot(iu);
+    const T*       u   = pool.slot(iu);
     const unsigned lu  = pool.len(iu);
-    double*        g   = pool.slot(ig);
+    T*             g   = pool.slot(ig);
 
     for (unsigned ou = 1; ou <= gnd; ++ou)
-        for (unsigned j = oi[ou]; j < std::min(oi[ou+1], lu); ++j) g[j] = a * ou * u[j];
+        for (unsigned j = oi[ou]; j < std::min(oi[ou+1], lu); ++j) g[j] = a * from_int<T>(ou) * u[j];
     for (unsigned og = 1; og <= gnd; ++og) {
         for (unsigned i = oi[og]; i < oi[og+1]; ++i) {
-            g[i] /= og;                 // every lower order has contributed: g[i] is final
-            if (g[i] == 0.0) continue;
+            g[i] /= from_int<T>(og);    // every lower order has contributed: g[i] is final
+            if (g[i] == T{}) continue;
             for (unsigned ou = 1; ou + og <= gnd; ++ou) {
-                const double   c   = g[i] * (a * ou + b * og);
+                const T        c   = g[i] * (a * from_int<T>(ou) + b * from_int<T>(og));
                 const unsigned end = std::min(oi[ou+1], lu);
                 for (unsigned j = oi[ou]; j < end; ++j) g[pidx[i][j]] += c * u[j];
             }
         }
     }
-    unsigned len = layout.full_len();
-    while (len > 1 && scalar_is_near_zero(g[len-1])) --len;
-    pool.set_len(ig, len);
+    trim(layout, pool, ig);
 }
 
 // The same recurrence for complex coefficients (see engine.h).
-void ad_complex_by_order(Layout& layout, Pool<double>& pool, unsigned iu_re, unsigned iu_im,
-                         double a, double b, unsigned ig_re, unsigned ig_im)
+template<class T>
+void ad_complex_by_order(Layout& layout, Pool<T>& pool, unsigned iu_re, unsigned iu_im,
+                         T a, T b, unsigned ig_re, unsigned ig_im)
 {
     const unsigned int* oi   = layout.order_index();
     unsigned int**      pidx = layout.prdidx();
     const unsigned gnd  = layout.max_order();
-    const unsigned full = layout.full_len();
     // Full-length copies: the two parts of u may have different lengths.
-    TempSlot<double> tr(pool), ti(pool);
+    TempSlot<T> tr(pool), ti(pool);
     ad_reset(layout, pool, tr);
     ad_reset(layout, pool, ti);
     ad_copy(layout, pool, iu_re, tr);
     ad_copy(layout, pool, iu_im, ti);
     const unsigned lu = std::max(pool.len(tr), pool.len(ti));
-    const double *ur = pool.slot(tr), *ui = pool.slot(ti);
+    const T *ur = pool.slot(tr), *ui = pool.slot(ti);
     ad_reset(layout, pool, ig_re);
     ad_reset(layout, pool, ig_im);
-    double *gr = pool.slot(ig_re), *gi = pool.slot(ig_im);
+    T *gr = pool.slot(ig_re), *gi = pool.slot(ig_im);
 
-    gr[0] = 1.0;
-    for (unsigned ou = 1; ou <= gnd; ++ou)
+    gr[0] = T{1};
+    for (unsigned ou = 1; ou <= gnd; ++ou) {
+        const T w = a * from_int<T>(ou);
         for (unsigned j = oi[ou]; j < std::min(oi[ou+1], lu); ++j) {
-            gr[j] = a * ou * ur[j];
-            gi[j] = a * ou * ui[j];
+            gr[j] = w * ur[j];
+            gi[j] = w * ui[j];
         }
+    }
     for (unsigned og = 1; og <= gnd; ++og) {
         for (unsigned i = oi[og]; i < oi[og+1]; ++i) {
-            gr[i] /= og;
-            gi[i] /= og;
-            if (gr[i] == 0.0 && gi[i] == 0.0) continue;
+            gr[i] /= from_int<T>(og);
+            gi[i] /= from_int<T>(og);
+            if (gr[i] == T{} && gi[i] == T{}) continue;
             for (unsigned ou = 1; ou + og <= gnd; ++ou) {
-                const double w = a * ou + b * og, cr = w * gr[i], ci = w * gi[i];
+                const T w = a * from_int<T>(ou) + b * from_int<T>(og), cr = w * gr[i], ci = w * gi[i];
                 const unsigned end = std::min(oi[ou+1], lu);
                 for (unsigned j = oi[ou]; j < end; ++j) {
                     const unsigned k = pidx[i][j];
@@ -573,16 +584,53 @@ void ad_complex_by_order(Layout& layout, Pool<double>& pool, unsigned iu_re, uns
             }
         }
     }
-    for (unsigned ig : {ig_re, ig_im}) {
-        const double* g = pool.slot(ig);
-        unsigned len = full;
-        while (len > 1 && scalar_is_near_zero(g[len-1])) --len;
-        pool.set_len(ig, len);
+    trim(layout, pool, ig_re);
+    trim(layout, pool, ig_im);
+}
+
+// t = tanh(u), given t0 = tanh(u_0) and s0 = 1/cosh(u_0)^2: with s = 1 - t^2,
+//     k t_k = sum_{j=1..k} j u_j s_{k-j}.
+// The result slot must differ from the input slot.
+template<class T>
+void ad_tanh(Layout& layout, Pool<T>& pool, unsigned iu, T t0, T s0, unsigned iret)
+{
+    const unsigned int* oi   = layout.order_index();
+    unsigned int**      pidx = layout.prdidx();
+    const unsigned gnd = layout.max_order();
+    const T*       u   = pool.slot(iu);
+    const unsigned lu  = pool.len(iu);
+    TempSlot<T> is(pool);
+    ad_reset(layout, pool, is);
+    ad_reset(layout, pool, iret);
+    T *s = pool.slot(is), *t = pool.slot(iret);
+
+    t[0] = t0;
+    s[0] = s0;
+    for (unsigned ou = 1; ou <= gnd; ++ou)
+        for (unsigned j = oi[ou]; j < std::min(oi[ou+1], lu); ++j) t[j] = from_int<T>(ou) * s0 * u[j];
+    for (unsigned k = 1; k <= gnd; ++k) {
+        for (unsigned i = oi[k]; i < oi[k+1]; ++i) {
+            t[i] /= from_int<T>(k);                     // t[i] and s[i] are final now
+            s[i] -= from_int<T>(2) * t0 * t[i];
+            if (t[i] != T{})
+                for (unsigned m = 1; m <= k && m + k <= gnd; ++m) {
+                    const T c = from_int<T>(2) * t[i];
+                    const unsigned end = m < k ? oi[m+1] : i;   // each pair once
+                    for (unsigned j = oi[m]; j < end; ++j) s[pidx[i][j]] -= c * t[j];
+                    if (m == k) s[pidx[i][i]] -= t[i] * t[i];
+                }
+            if (s[i] == T{}) continue;
+            for (unsigned ou = 1; ou + k <= gnd; ++ou) {
+                const T c = from_int<T>(ou) * s[i];
+                for (unsigned j = oi[ou]; j < std::min(oi[ou+1], lu); ++j) t[pidx[i][j]] += c * u[j];
+            }
+        }
     }
+    trim(layout, pool, iret);
 }
 
 // ===========================================================================
-// ad_c_div  (ivret = c / iv;  port of ad_c_div from tpsa_extend.cc)
+// ad_c_div  (ivret = c / iv)
 // ===========================================================================
 template<class T>
 void ad_c_div(Layout& layout, Pool<T>& pool,
@@ -593,78 +641,22 @@ void ad_c_div(Layout& layout, Pool<T>& pool,
         return;
     }
 
-    if constexpr (std::is_same_v<T, double>) {
-        // iv = x0 (1 + x)
-        TempSlot<T> ix(pool);
-        ad_copy(layout, pool, iv, ix);
-        T* x = pool.slot(ix);
-        const T inv = 1.0 / x[0];
-        const unsigned lx = pool.len(ix);
-        for (unsigned k = 1; k < lx; ++k) x[k] *= inv;
-        x[0] = 0.0;
+    // iv = x0 (1 + x)
+    TempSlot<T> ix(pool);
+    ad_copy(layout, pool, iv, ix);
+    T* x = pool.slot(ix);
+    const T inv = T{1} / x[0];
+    const unsigned lx = pool.len(ix);
+    for (unsigned k = 1; k < lx; ++k) x[k] *= inv;
 
-        const unsigned full = layout.full_len();
-        ad_reset(layout, pool, ivret);
-        T* f = pool.slot(ivret);
-        f[0] = 1.0;
-        solve_one_plus_x(layout, x, lx, f);
-        for (unsigned k = 0; k < full; ++k) f[k] *= inv * c;
-        pool.set_len(ivret, full);
-        return;
-    }
-
-    TempSlot<T> ipn(pool);
-    TempSlot<T> ip(pool);
-    TempSlot<T> itmp(pool);
-
-    unsigned iret = ivret;
-
-    ad_copy(layout, pool, iv, ip);
-    ad_copy(layout, pool, iv, ipn);
-
-    T* pn  = pool.slot(ipn);
-    T* p   = pool.slot(ip);
-    T* ret = pool.slot(iret);
-    T* v   = pool.slot(iv);
-
-    T x0 = v[0];
-    T inv_x0 = T{1} / x0;
-    inv_x0 = -inv_x0;
-
-    unsigned lp = pool.len(ip);
-    for (unsigned i = 1; i < lp; ++i) p[i] *= inv_x0;
-    pn[0] = p[0] = T{};
-    inv_x0 = -inv_x0; // restore positive
-
-    // Copy p into pn (they should already match after ad_copy, just update [0])
-    if constexpr (std::is_trivially_copyable_v<T>) {
-        std::memcpy(pn, p, lp * sizeof(T));
-    } else {
-        for (unsigned k = 0; k < lp; ++k) pn[k] = p[k];
-    }
-
-    ret[0] = T{1};
-    pool.set_len(iret, 1);
-
-    ad_add(layout, pool, iret, ip);
-
-    unsigned gnd = layout.max_order();
-    unsigned full_len = layout.full_len();
-    for (unsigned nd = 2; nd < gnd+1; ++nd) {
-        ad_mult(layout, pool, ipn, ip, itmp);
-        ad_copy(layout, pool, itmp, ipn);
-        pn = pool.slot(ipn);
-        unsigned lm = pool.len(ipn);
-        ret = pool.slot(iret);
-        for (unsigned i = 0; i < lm; ++i) ret[i] += pn[i];
-    }
-    pool.set_len(iret, full_len);
-
-    T ret_coef = inv_x0 * c;
-    ret = pool.slot(iret);
-    unsigned lr = pool.len(iret);
-    for (unsigned i = 0; i < lr; ++i) ret[i] *= ret_coef;
-
+    const unsigned full = layout.full_len();
+    ad_reset(layout, pool, ivret);
+    T* f = pool.slot(ivret);
+    f[0] = T{1};
+    solve_one_plus_x(layout, x, lx, f);
+    const T coef = inv * c;
+    for (unsigned k = 0; k < full; ++k) f[k] *= coef;
+    pool.set_len(ivret, full);
 }
 
 // ===========================================================================
@@ -791,164 +783,63 @@ void ad_var(Layout& layout, Pool<T>& pool,
 }
 
 // ===========================================================================
-// ad_sqrt  (port of ad_sqrt from tpsa.cpp)
+// ad_sqrt
 // ===========================================================================
 template<class T>
 void ad_sqrt(Layout& layout, Pool<T>& pool, unsigned iv, unsigned iret)
 {
-    T x = pool.slot(iv)[0];
-    unsigned gnd = layout.max_order();
-
-    if constexpr (std::is_same_v<T, double>) {
-        // iv = x (1 + u): (1 + u) E s = s E u / 2
-        TempSlot<T> iu(pool);
-        ad_copy(layout, pool, iv, iu);
-        ad_div_c(layout, pool, iu, x);
-        ad_reset(layout, pool, iret);
-        pool.slot(iret)[0] = 1.0;
-        solve_by_order(layout, pool, iu, 0.5, -1.0, iret);
-        ad_mult_const(layout, pool, iret, scalar_sqrt(x));
-        return;
-    }
-
-    TempSlot<T> itmp(pool);
-    TempSlot<T> ip(pool);
-    TempSlot<T> ipn(pool);
-
-    ad_copy(layout, pool, iv, ip);
-    ad_div_c(layout, pool, ip, x);
-    pool.slot(ip)[0] = T{};
-
+    // iv = x (1 + u): (1 + u) E s = s E u / 2, where E multiplies each monomial by its order
+    const T x = pool.slot(iv)[0];
+    TempSlot<T> iu(pool);
+    ad_copy(layout, pool, iv, iu);
+    ad_div_c(layout, pool, iu, x);
     ad_reset(layout, pool, iret);
     pool.slot(iret)[0] = T{1};
-    pool.set_len(iret, 1);
-
-    ad_copy(layout, pool, ip, itmp);
-    ad_copy(layout, pool, ip, ipn);
-
-    // The series coefficients in T, built from integers: exact rationals for a
-    // symbolic T, the same double operations as before for T = double.
-    T c = T{1} / T{2};
-    for (unsigned i = 1; i < gnd + 1; ++i) {
-        ad_mult_const(layout, pool, itmp, c);
-        ad_add(layout, pool, iret, itmp);
-        c = c * static_cast<T>(1 - 2*static_cast<int>(i)) / T{2}
-              / static_cast<T>(static_cast<int>(i) + 1);
-        ad_mult(layout, pool, ip, ipn, itmp);
-        ad_copy(layout, pool, itmp, ipn);
-    }
-
-    T sx = scalar_sqrt(x);
-    ad_mult_const(layout, pool, iret, sx);
-
+    solve_by_order(layout, pool, iu, T{1} / T{2}, T{-1}, iret);
+    ad_mult_const(layout, pool, iret, scalar_sqrt(x));
 }
 
 // ===========================================================================
-// ad_exp  (port of ad_exp from tpsa.cpp)
+// ad_exp
 // ===========================================================================
 template<class T>
 void ad_exp(Layout& layout, Pool<T>& pool, unsigned iv, unsigned iret)
 {
-    T ex = scalar_exp(pool.slot(iv)[0]);
-    unsigned gnd = layout.max_order();
-
-    if constexpr (std::is_same_v<T, double>) {
-        // E g = g E u for g = exp(u)
-        TempSlot<T> iu(pool);
-        ad_copy(layout, pool, iv, iu);
-        ad_reset(layout, pool, iret);
-        pool.slot(iret)[0] = 1.0;
-        solve_by_order(layout, pool, iu, 1.0, 0.0, iret);
-        ad_mult_const(layout, pool, iret, ex);
-        return;
-    }
-
-    TempSlot<T> itmp(pool);
-    TempSlot<T> ip(pool);
-    TempSlot<T> ipn(pool);
-
-    ad_copy(layout, pool, iv, ip);
-    pool.slot(ip)[0] = T{};
-
+    // E g = g E u for g = exp(u)
+    const T ex = scalar_exp(pool.slot(iv)[0]);
+    TempSlot<T> iu(pool);
+    ad_copy(layout, pool, iv, iu);
     ad_reset(layout, pool, iret);
     pool.slot(iret)[0] = T{1};
-    pool.set_len(iret, 1);
-
-    ad_copy(layout, pool, ip, itmp);
-    ad_copy(layout, pool, ip, ipn);
-
-    T c = T{1};   // i!, built from integers (exact for a symbolic T)
-    for (unsigned i = 1; i < gnd + 1; ++i) {
-        c = c * static_cast<T>(static_cast<int>(i));
-        ad_div_c(layout, pool, itmp, c);
-        ad_add(layout, pool, iret, itmp);
-        ad_mult(layout, pool, ip, ipn, itmp);
-        ad_copy(layout, pool, itmp, ipn);
-    }
-
+    solve_by_order(layout, pool, iu, T{1}, T{}, iret);
     ad_mult_const(layout, pool, iret, ex);
-
 }
 
 // ===========================================================================
-// ad_log  (port of ad_log from tpsa.cpp)
+// ad_log
 // ===========================================================================
 template<class T>
 void ad_log(Layout& layout, Pool<T>& pool, unsigned iv, unsigned iret)
 {
-    T x0   = pool.slot(iv)[0];
-    T logx0 = scalar_log(x0);
-    unsigned gnd = layout.max_order();
+    // iv = x0 (1 + x): g = log(1 + x) satisfies (1 + x) E g = E x
+    const T x0 = pool.slot(iv)[0];
+    const unsigned gnd = layout.max_order();
+    TempSlot<T> ix(pool);
+    ad_copy(layout, pool, iv, ix);
+    ad_div_c(layout, pool, ix, x0);
+    const T* x = pool.slot(ix);
+    const unsigned lx = pool.len(ix);
 
-    if constexpr (std::is_same_v<T, double>) {
-        // iv = x0 (1 + x). With E multiplying each monomial by its order,
-        // g = log(1 + x) satisfies (1 + x) E g = E x.
-        TempSlot<T> ix(pool);
-        ad_copy(layout, pool, iv, ix);
-        ad_div_c(layout, pool, ix, x0);
-        T* x = pool.slot(ix);
-        x[0] = 0.0;
-        const unsigned lx = pool.len(ix);
-
-        const unsigned int* oi = layout.order_index();
-        ad_reset(layout, pool, iret);
-        T* g = pool.slot(iret);
-        for (unsigned ord = 1; ord <= gnd; ++ord)
-            for (unsigned k = oi[ord]; k < std::min(oi[ord+1], lx); ++k) g[k] = ord * x[k];
-        solve_one_plus_x(layout, x, lx, g);
-        for (unsigned ord = 2; ord <= gnd; ++ord)
-            for (unsigned k = oi[ord]; k < oi[ord+1]; ++k) g[k] /= ord;
-        g[0] = logx0;
-
-        unsigned len = layout.full_len();
-        while (len > 1 && scalar_is_near_zero(g[len-1])) --len;
-        pool.set_len(iret, len);
-        return;
-    }
-
-    TempSlot<T> itmp(pool);
-    TempSlot<T> ip(pool);
-    TempSlot<T> ipn(pool);
-
-    ad_copy(layout, pool, iv, ip);
-    ad_div_c(layout, pool, ip, x0);
-    pool.slot(ip)[0] = T{};
-
+    const unsigned int* oi = layout.order_index();
     ad_reset(layout, pool, iret);
-    pool.slot(iret)[0] = logx0;
-    pool.set_len(iret, 1);
-
-    ad_copy(layout, pool, ip, itmp);
-    ad_copy(layout, pool, ip, ipn);
-
-    for (unsigned i = 1; i < gnd + 1; ++i) {
-        int c = (i % 2 == 0) ? -static_cast<int>(i) : static_cast<int>(i);
-        ad_div_c(layout, pool, itmp, static_cast<T>(c));
-        ad_add(layout, pool, iret, itmp);
-        ad_mult(layout, pool, ip, ipn, itmp);
-        ad_copy(layout, pool, itmp, ipn);
-    }
-
+    T* g = pool.slot(iret);
+    for (unsigned ord = 1; ord <= gnd; ++ord)
+        for (unsigned k = oi[ord]; k < std::min(oi[ord+1], lx); ++k) g[k] = from_int<T>(ord) * x[k];
+    solve_one_plus_x(layout, x, lx, g);
+    for (unsigned ord = 2; ord <= gnd; ++ord)
+        for (unsigned k = oi[ord]; k < oi[ord+1]; ++k) g[k] /= from_int<T>(ord);
+    g[0] = scalar_log(x0);
+    trim(layout, pool, iret);
 }
 
 // ===========================================================================
@@ -1855,6 +1746,8 @@ template void ad_var<T>(Layout&, Pool<T>&, unsigned, T, unsigned); \
 template void ad_sqrt<T>(Layout&, Pool<T>&, unsigned, unsigned); \
 template void ad_exp<T>(Layout&, Pool<T>&, unsigned, unsigned); \
 template void ad_log<T>(Layout&, Pool<T>&, unsigned, unsigned); \
+template void ad_tanh<T>(Layout&, Pool<T>&, unsigned, T, T, unsigned); \
+template void ad_complex_by_order<T>(Layout&, Pool<T>&, unsigned, unsigned, T, T, unsigned, unsigned); \
 template void ad_sin<T>(Layout&, Pool<T>&, unsigned, unsigned); \
 template void ad_cos<T>(Layout&, Pool<T>&, unsigned, unsigned); \
 template void ad_der<T>(Layout&, Pool<T>&, unsigned, unsigned, unsigned); \

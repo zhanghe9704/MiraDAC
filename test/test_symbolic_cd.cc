@@ -506,4 +506,60 @@ TEST_CASE("Symbolic CD: CSDA with SDA and Expression operands", "[symbolic_cd]")
     }
 }
 
+// Symbolic coefficients use the same algorithms as numeric ones, so evaluating a symbolic
+// result must agree with the numeric function to roundoff, also at high order, next to the
+// branch cut and on the negative real axis.
+TEST_CASE("Symbolic functions agree with the numeric ones at high order", "[symbolic]") {
+    using E = SE::Expression;
+    da::da_init(10, 1, 600);
+    {
+        const E a = make_sym("a"), b = make_sym("b"), c = make_sym("c");
+        const E d = make_sym("d"), e = make_sym("e"), f = make_sym("f");
+        auto residual = [](NDA x, NDA y) {
+            double worst = 0;
+            for (int k = 0; k <= 10; ++k) {
+                const double q = y.element(std::vector<int>{k});
+                const double diff = std::abs(x.element(std::vector<int>{k}) - q);
+                if (diff > 0) worst = std::max(worst, diff / std::max(std::abs(q), 1e-3));
+            }
+            return worst;
+        };
+        const SDA t = da::promote(da::da_base(0));
+        const SDA v = a + b * t + c * t * t, w = d + e * t + f * t * t;
+        const CSDA z(v, w);
+
+        struct Real { const char* name; SDA (*s)(const SDA&); NDA (*n)(const NDA&); };
+        const Real reals[] = {{"sqrt", da::sqrt, da::sqrt}, {"exp", da::exp, da::exp}, {"log", da::log, da::log},
+                              {"atan", da::atan, da::atan}, {"tanh", da::tanh, da::tanh}, {"erf", da::erf, da::erf}};
+        struct Complex { const char* name; CSDA (*s)(const CSDA&); CNDA (*n)(const CNDA&); };
+        const Complex complexes[] = {
+            {"exp", da::exp, da::exp}, {"sqrt", da::sqrt, da::sqrt}, {"log", da::log, da::log},
+            {"asin", da::asin, da::asin}, {"acos", da::acos, da::acos}, {"atan", da::atan, da::atan},
+            {"asinh", da::asinh, da::asinh}, {"acosh", da::acosh, da::acosh}, {"atanh", da::atanh, da::atanh}};
+        // {a, b, c, d, e, f}
+        const double sets[][6] = {{1, -1.5, 1, 0.5, 0.7, -0.3}, {3, -4, 3, -1, 2, 1},
+                                  {-1, 0.5, 0.8, 1e-6, 0.7, -0.3}, {-3, 0.5, 0.8, 0, 0.7, -0.3}};
+        for (const auto& q : sets) {
+            const auto vals = make_vals({{"a", q[0]}, {"b", q[1]}, {"c", q[2]}, {"d", q[3]}, {"e", q[4]}, {"f", q[5]}});
+            const NDA nv = da::evaluate(v, vals), nw = da::evaluate(w, vals);
+            const CNDA nz(nv, nw);
+            for (const Real& r : reals) {
+                if (q[0] < 0) continue;
+                INFO(r.name << ", constant part " << q[0]);
+                CHECK(residual(da::evaluate(r.s(v), vals), r.n(nv)) < 1e-11);
+            }
+            for (const Complex& r : complexes) {
+                INFO("complex " << r.name << ", constant part " << q[0] << " + " << q[3] << " i");
+                const CNDA s = eval_csda(r.s(z), vals), n = r.n(nz);
+                CHECK(residual(s.real(), n.real()) < 1e-11);
+                CHECK(residual(s.imag(), n.imag()) < 1e-11);
+            }
+        }
+        // Rational coefficients stay exact
+        CHECK(da::atan(t).element_expr(std::vector<int>{3}) == E(-1) / E(3));
+        CHECK(da::tanh(t).element_expr(std::vector<int>{5}) == E(2) / E(15));
+    }
+    da::da_clear();
+}
+
 #endif // DA_WITH_SYMBOLIC

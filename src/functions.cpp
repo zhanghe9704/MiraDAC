@@ -1,6 +1,6 @@
 /**
  * @file functions.cpp
- * @brief Math functions for DAVector<double>.
+ * @brief Math functions for DAVector<double> and DAVector<Expression>.
  *
  * @details Ported from ref/tpsa/src/da.cc.  Algorithms are unchanged, except
  *   where a comment says so;
@@ -16,6 +16,136 @@
 #include <stdexcept>
 
 namespace da {
+
+// ===========================================================================
+// Scalar functions for both coefficient types
+// ===========================================================================
+namespace {
+
+double con_of(const NDA& v) { return static_cast<double>(v.con()) + 0.0; }   // + 0.0: -0 counts as 0
+bool   zero(double x)       { return x == 0.0; }
+double s_atan(double x)     { return std::atan(x); }
+double s_tanh(double x)     { return std::tanh(x); }
+double s_cosh(double x)     { return std::cosh(x); }
+double s_erf(double x)      { return std::erf(x); }
+
+// The constant part of a complex DA vector. std::complex is only for floating-point types.
+template<class T> struct Cx { T re, im; };
+
+using CD = std::complex<double>;
+CD         cd(const Cx<double>& z) { return {z.re, z.im}; }
+Cx<double> cx(CD z)                { return {z.real() + 0.0, z.imag() + 0.0}; }
+Cx<double> c_inv(const Cx<double>& z)           { return cx(1.0 / cd(z)); }
+Cx<double> c_exp(const Cx<double>& z)           { return cx(std::exp(cd(z))); }
+Cx<double> c_log(const Cx<double>& z)           { return cx(std::log(cd(z))); }
+Cx<double> c_sqrt(const Cx<double>& z)          { return cx(std::sqrt(cd(z))); }
+Cx<double> c_pow(const Cx<double>& z, double p) { return cx(std::pow(cd(z), p)); }
+
+#ifdef DA_WITH_SYMBOLIC
+using E = SymEngine::Expression;
+E    con_of(const SDA& v) { return v.con(); }
+bool zero(const E& x)     { return is_zero(x); }
+E    s_atan(const E& x)   { return SymEngine::atan(x.get_basic()); }
+E    s_tanh(const E& x)   { return SymEngine::tanh(x.get_basic()); }
+E    s_cosh(const E& x)   { return SymEngine::cosh(x.get_basic()); }
+E    s_erf(const E& x)    { return SymEngine::erf(x.get_basic()); }
+
+Cx<E> c_inv(const Cx<E>& z)
+{
+    const E d = E(1) / (z.re * z.re + z.im * z.im);
+    return {z.re * d, -z.im * d};
+}
+Cx<E> c_exp(const Cx<E>& z)
+{
+    const E m = SymEngine::exp(z.re.get_basic());
+    return {m * E(SymEngine::cos(z.im.get_basic())), m * E(SymEngine::sin(z.im.get_basic()))};
+}
+Cx<E> c_log(const Cx<E>& z)
+{
+    const E r2 = z.re * z.re + z.im * z.im;
+    return {E(SymEngine::log(r2.get_basic())) / E(2), E(SymEngine::atan2(z.im.get_basic(), z.re.get_basic()))};
+}
+// Polar form: valid in every quadrant and on the negative real axis
+Cx<E> c_pow(const Cx<E>& z, const E& p)
+{
+    const Cx<E> w = c_log(z);
+    return c_exp({p * w.re, p * w.im});
+}
+Cx<E> c_sqrt(const Cx<E>& z) { return c_pow(z, E(1) / E(2)); }
+#endif
+
+// ===========================================================================
+// Multiply (or divide) each monomial by its order; the constant term becomes 0.
+//
+// For g = F(v) this operator E gives E g = F'(v) E v. atan, atanh, erf and others evaluate
+// the right-hand side and divide by the order. Summing a series in v forms large terms
+// that cancel, and loses digits at high order.
+// ===========================================================================
+template<class T>
+void mult_by_order(DAVector<T>& v)
+{
+    const unsigned int* oi = v.env_->layout().order_index();
+    T* p = v.env_->template pool<T>().slot(v.slot_);
+    p[0] = T{};
+    for (unsigned i = 1, ord = 1; i < v.length(); ++i) {
+        if (i >= oi[ord+1]) ++ord;
+        p[i] *= static_cast<T>(static_cast<int>(ord));
+    }
+}
+
+template<class T>
+void div_by_order(DAVector<T>& v, const T& con)
+{
+    const unsigned int* oi = v.env_->layout().order_index();
+    T* p = v.env_->template pool<T>().slot(v.slot_);
+    for (unsigned i = 1, ord = 1; i < v.length(); ++i) {
+        if (i >= oi[ord+1]) ++ord;
+        p[i] /= static_cast<T>(static_cast<int>(ord));
+    }
+    p[0] = con;
+}
+
+// ===========================================================================
+// Real functions with one implementation for numeric and symbolic coefficients
+// ===========================================================================
+template<class T>
+DAVector<T> atan_impl(const DAVector<T>& v)
+{
+    DAVector<T> res = v;
+    mult_by_order(res);
+    res = res / (T{1} + v * v);
+    div_by_order(res, s_atan(con_of(v)));
+    return res;
+}
+
+template<class T>
+DAVector<T> asin_impl(const DAVector<T>& v)
+{
+    return T{2} * atan(v / (T{1} + sqrt(T{1} - v * v)));
+}
+
+template<class T>
+DAVector<T> tanh_impl(const DAVector<T>& v)
+{
+    DAVector<T> res = v;   // in the environment of v
+    const T con = con_of(v), sech = T{1} / s_cosh(con);
+    detail::ad_tanh(v.env_->layout(), v.env_->template pool<T>(), v.slot_,
+                    s_tanh(con), sech * sech, res.slot_);
+    return res;
+}
+
+template<class T>
+DAVector<T> erf_impl(const DAVector<T>& v)
+{
+    const T coef = static_cast<T>(1.1283791670955125585607);   // 2/sqrt(pi)
+    DAVector<T> res = v;
+    mult_by_order(res);
+    res = coef * res * exp(-(v * v));
+    div_by_order(res, s_erf(con_of(v)));
+    return res;
+}
+
+} // namespace
 
 // ===========================================================================
 // sqrt
@@ -116,33 +246,6 @@ NDA cos(const NDA& v) {
 }
 
 // ===========================================================================
-// Multiply (or divide) each monomial by its order; the constant term becomes 0.
-//
-// For g = F(v) this operator E gives E g = F'(v) E v. atan, atanh, tanh and erf evaluate
-// the right-hand side and divide by the order. Summing a series in v, or dividing sinh
-// by cosh, forms large terms that cancel, and loses digits at high order.
-// ===========================================================================
-static void mult_by_order(NDA& v) {
-    const unsigned int* oi = v.env_->layout().order_index();
-    double* p = v.env_->pool<double>().slot(v.slot_);
-    p[0] = 0.0;
-    for (unsigned i = 1, ord = 1; i < v.length(); ++i) {
-        if (i >= oi[ord+1]) ++ord;
-        p[i] *= ord;
-    }
-}
-
-static void div_by_order(NDA& v, double con) {
-    const unsigned int* oi = v.env_->layout().order_index();
-    double* p = v.env_->pool<double>().slot(v.slot_);
-    for (unsigned i = 1, ord = 1; i < v.length(); ++i) {
-        if (i >= oi[ord+1]) ++ord;
-        p[i] /= ord;
-    }
-    p[0] = con;
-}
-
-// ===========================================================================
 // tan
 // ===========================================================================
 NDA tan(const NDA& v) {
@@ -152,13 +255,7 @@ NDA tan(const NDA& v) {
 // ===========================================================================
 // atan
 // ===========================================================================
-NDA atan(const NDA& v) {
-    NDA res = v;
-    mult_by_order(res);
-    res = res / (v * v + 1.0);
-    div_by_order(res, std::atan(static_cast<double>(v.con())));
-    return res;
-}
+NDA atan(const NDA& v) { return atan_impl(v); }
 
 // ===========================================================================
 // asin
@@ -167,8 +264,7 @@ NDA asin(const NDA& v) {
     double cons = static_cast<double>(v.con());
     if (cons < -1.0 || cons > 1.0)
         throw std::domain_error("The constant part of the input DA vector of asin() should be within [-1,1].");
-    NDA x = v / (1.0 + sqrt(1.0 - v * v));
-    return 2.0 * atan(x);
+    return asin_impl(v);
 }
 
 // ===========================================================================
@@ -227,23 +323,7 @@ NDA cosh(const NDA& v) {
 // ===========================================================================
 // tanh
 // ===========================================================================
-NDA tanh(const NDA& v) {
-    const double con = static_cast<double>(v.con());
-    NDA res = v;
-    mult_by_order(res);
-    if (con == 0.0) {
-        // keeps the exact zeros of an odd function
-        const NDA ch = cosh(v);
-        res = res / (ch * ch);
-    } else {
-        // 1/cosh^2 = 4q/(1+q)^2 with q = exp(-2|v|): neither overflows nor cancels
-        const NDA q = exp((con > 0 ? -2.0 : 2.0) * v);
-        const NDA r = 1.0 / (q + 1.0);
-        res = 4.0 * res * q * r * r;
-    }
-    div_by_order(res, std::tanh(con));
-    return res;
-}
+NDA tanh(const NDA& v) { return tanh_impl(v); }
 
 // ===========================================================================
 // asinh
@@ -340,23 +420,14 @@ NDA pow(const NDA& v, double order) {
 // ===========================================================================
 // erf
 // ===========================================================================
-NDA erf(const NDA& v) {
-    const double coef = 1.1283791670955125585607; // 2/sqrt(pi)
-    NDA res = v;
-    mult_by_order(res);
-    res = coef * res * exp(-1.0 * v * v);
-    div_by_order(res, std::erf(static_cast<double>(v.con())));
-    return res;
-}
+NDA erf(const NDA& v) { return erf_impl(v); }
 
 // ===========================================================================
 // atan2
 // ===========================================================================
 NDA atan2(const NDA& y, const NDA& x) {
-    const double tiny = std::numeric_limits<double>::min();
-    const double cx = static_cast<double>(x.con());
-    const double cy = static_cast<double>(y.con());
-    if (std::abs(cx) < tiny && std::abs(cy) < tiny)
+    const double cx = con_of(x), cy = con_of(y);
+    if (cx == 0.0 && cy == 0.0)
         throw std::domain_error("Error: ATAN2 undefined.  Zero constant part for both the DA vectors.");
     // d atan2(y, x) = (x dy - y dx) / (x^2 + y^2) holds on both sides of the negative x axis.
     // The half-angle formulas divide by a vanishing constant part near it.
@@ -364,205 +435,173 @@ NDA atan2(const NDA& y, const NDA& x) {
     mult_by_order(ey);
     mult_by_order(ex);
     NDA res = (x * ey - y * ex) / (x * x + y * y);
-    div_by_order(res, std::atan2(cy + 0.0, cx));   // + 0.0: -0 counts as 0, giving +pi
+    div_by_order(res, std::atan2(cy, cx));
     return res;
 }
 
 // ===========================================================================
-// atan2 — available for all DAVector<T>
-// For T=double: the NDA atan2.
-// For T=Expression: use the general-purpose formula that works symbolically.
-// ===========================================================================
-template<class T>
-DAVector<T> atan2(const DAVector<T>& y, const DAVector<T>& x) {
-    if constexpr (std::is_same<T, double>::value) {
-        return atan2(y, x);   // the NDA overload above
-    } else {
-        // Symbolic path: use the half-angle formula, valid when denominator is non-zero.
-        // atan2(y, x) = 2 * atan(y / (sqrt(x^2 + y^2) + x))
-        // This works as long as the constant part of (sqrt(x^2+y^2)+x) is non-zero.
-        return 2.0 * atan(y / (x + sqrt(x * x + y * y)));
-    }
-}
-
-// ===========================================================================
-// Complex DA functions — template over DAVector<T>
-// (symbolic paths ported from ref/tpsa/src/da.cc, NDA -> DAVector<T>)
+// Complex DA functions — templates over DAVector<T>, the same for both coefficient types.
 // Explicitly instantiated below for T=double and (guarded) T=Expression.
+//
+// Composing the real functions, or log and sqrt, forms large terms that cancel, and
+// breaks down near the branch cuts.
 // ===========================================================================
+namespace {
 
-// Numeric (T = double) helpers. Composing the real functions, or log and sqrt, forms large
-// terms that cancel, and breaks down near the branch cuts.
-using CD = std::complex<double>;
+template<class T> using CDA = std::complex<DAVector<T>>;
 
-static CD con_of(const CNDA& z) {
-    // + 0.0: -0 counts as 0, so that a point on a cut belongs to one side
-    return {static_cast<double>(get_real(z).con()) + 0.0, static_cast<double>(get_imag(z).con()) + 0.0};
+template<class T>
+Cx<T> con_of(const CDA<T>& z) { return {con_of(get_real(z)), con_of(get_imag(z))}; }
+
+template<class T>
+bool zero(const Cx<T>& z) { return zero(z.re) && zero(z.im); }
+
+// Constants are added and multiplied as T, not double: exact integers for a symbolic T.
+template<class T>
+CDA<T> add(const T& c, const CDA<T>& z) { return CDA<T>(c + get_real(z), get_imag(z)); }
+
+template<class T>
+CDA<T> neg(const CDA<T>& z) { return CDA<T>(-get_real(z), -get_imag(z)); }
+
+template<class T>
+CDA<T> times_i(const CDA<T>& z) { return CDA<T>(-get_imag(z), get_real(z)); }
+
+template<class T>
+CDA<T> scale(const CDA<T>& z, const Cx<T>& c)
+{
+    const DAVector<T> &re = get_real(z), &im = get_imag(z);
+    return CDA<T>(re * c.re - im * c.im, re * c.im + im * c.re);
 }
 
 // g0 * g with g = exp(u) or (1 + u)^a (see ad_complex_by_order)
-static CNDA by_order(const CNDA& u, double a, double b, CD g0) {
-    CNDA g = u;   // in the environment of u
-    NDA &re = get_real(g), &im = get_imag(g);
-    detail::ad_complex_by_order(re.env_->layout(), re.env_->pool<double>(),
+template<class T>
+CDA<T> by_order(const CDA<T>& u, const T& a, const T& b, const Cx<T>& g0)
+{
+    CDA<T> g = u;   // in the environment of u
+    DAVector<T> &re = get_real(g), &im = get_imag(g);
+    detail::ad_complex_by_order(re.env_->layout(), re.env_->template pool<T>(),
                                 get_real(u).slot_, get_imag(u).slot_, a, b, re.slot_, im.slot_);
-    return g * g0;
+    return scale(g, g0);
 }
 
-// z^a for a nonzero constant part
-static CNDA cpow_by_order(const CNDA& z, double a, CD z0_pow_a) {
-    return by_order(z / con_of(z), a, -1.0, z0_pow_a);
+// z^a for a nonzero constant part z0, given z0^a
+template<class T>
+CDA<T> cpow(const CDA<T>& z, const T& a, const Cx<T>& z0_pow_a)
+{
+    return by_order(scale(z, c_inv(con_of(z))), a, T{-1}, z0_pow_a);
 }
 
-// The function with derivative 1/w and constant part g0
-static CNDA from_derivative(const CNDA& z, const CNDA& w, CD g0) {
-    CNDA res = z;
-    mult_by_order(get_real(res));
-    mult_by_order(get_imag(res));
-    res = res / w;
-    div_by_order(get_real(res), g0.real());
-    div_by_order(get_imag(res), g0.imag());
+template<class T>
+CDA<T> inverse(const CDA<T>& z) { return cpow(z, T{-1}, c_inv(con_of(z))); }
+
+template<class T>
+CDA<T> inverse_sqrt(const CDA<T>& z) { return cpow(z, T{-1} / T{2}, c_inv(c_sqrt(con_of(z)))); }
+
+// The function of z with derivative d and constant part g0
+template<class T>
+CDA<T> from_derivative(const CDA<T>& z, const CDA<T>& d, const Cx<T>& g0)
+{
+    CDA<T> dz = z;
+    mult_by_order(get_real(dz));
+    mult_by_order(get_imag(dz));
+    CDA<T> res = dz * d;
+    div_by_order(get_real(res), g0.re);
+    div_by_order(get_imag(res), g0.im);
     return res;
 }
 
 // log(a), given b = 1/a: uses the larger of the two, which has not lost digits
-static CD log_with_inverse(CD a, CD b) {
-    a = {a.real() + 0.0, a.imag() + 0.0};
-    return std::abs(a) >= std::abs(b) ? std::log(a) : CD(-std::log(std::abs(b)), std::arg(a));
+Cx<double> log_with_inverse(const Cx<double>& a, const Cx<double>& b)
+{
+    return std::abs(cd(a)) >= std::abs(cd(b)) ? c_log(a)
+                                              : Cx<double>{-std::log(std::abs(cd(b))), std::arg(cd(a))};
 }
+#ifdef DA_WITH_SYMBOLIC
+Cx<E> log_with_inverse(const Cx<E>& a, const Cx<E>&) { return c_log(a); }
+#endif
+
+} // namespace
 
 template<class T>
 std::complex<DAVector<T>> exp(const std::complex<DAVector<T>>& c) {
-    if constexpr (std::is_same<T, double>::value) {
-        return by_order(c, 1.0, 0.0, std::exp(con_of(c)));
-    }
-    const DAVector<T>& rc = get_real(c);
-    const DAVector<T>& ic = get_imag(c);
-    const std::complex<double> ui(0.0, 1.0);
-    return exp(rc) * (cos(ic) + ui * sin(ic));
+    return by_order(c, T{1}, T{}, c_exp(con_of(c)));
 }
 
 template<class T>
 std::complex<DAVector<T>> sqrt(const std::complex<DAVector<T>>& c) {
-    if constexpr (std::is_same<T, double>::value) {
-        const CD c0 = con_of(c);
-        if (c0 != 0.0) return cpow_by_order(c, 0.5, std::sqrt(c0));
-    }
-    const DAVector<T>& rc = get_real(c);
-    const DAVector<T>& ic = get_imag(c);
-    DAVector<T> r = sqrt(rc * rc + ic * ic);
-    if constexpr (std::is_same<T, double>::value) {
-        r = sqrt(r);   // zero constant part: 0 for c = 0, otherwise NaN with a warning
-        return std::complex<DAVector<T>>(r, r);
-    }
-    // Symbolic path
-    std::complex<DAVector<T>> cr = c + r;
-    DAVector<T>& rcr = get_real(cr);
-    DAVector<T>& icr = get_imag(cr);
-    return sqrt(r) * cr / sqrt(rcr * rcr + icr * icr);
+    const Cx<T> c0 = con_of(c);
+    if (!zero(c0)) return cpow(c, T{1} / T{2}, c_sqrt(c0));
+    if (get_real(c).iszero() && get_imag(c).iszero()) return c;
+    const DAVector<T> r = sqrt(get_real(c) * get_real(c) + get_imag(c) * get_imag(c));   // NaN, with a warning
+    return std::complex<DAVector<T>>(r, r);
 }
 
 template<class T>
 std::complex<DAVector<T>> log(const std::complex<DAVector<T>>& c) {
-    std::complex<DAVector<T>> res;
-    const DAVector<T>& rc = get_real(c);
-    const DAVector<T>& ic = get_imag(c);
-    // For T=double: handle the zero constant-part edge cases numerically.
-    // For symbolic T: always use the general path (caller ensures non-zero).
-    if constexpr (std::is_same<T, double>::value) {
-        DAVector<T> r2 = rc * rc + ic * ic;
-        double r2_con = static_cast<double>(r2.con());
-        if (std::abs(r2_con) > std::numeric_limits<double>::min()) {
-            get_real(res) = log(sqrt(rc * rc + ic * ic));
-            get_imag(res) = atan2(ic, rc);
-        } else {
-            if (rc.iszero() && ic.iszero()) {
-                get_real(res).reset_const(-std::numeric_limits<double>::infinity());
-                get_imag(res) = DAVector<T>(0.0);
-            } else {
-                get_real(res) = DAVector<T>(0.0);
-                get_imag(res) = atan2(ic, rc);
-            }
-        }
-    } else {
-        // Symbolic path: always compute log(|z|) + i*atan2(im, re)
-        get_real(res) = log(sqrt(rc * rc + ic * ic));
-        get_imag(res) = atan2(ic, rc);
-    }
+    const Cx<T> c0 = con_of(c);
+    if (!zero(c0)) return from_derivative(c, inverse(c), c_log(c0));
+    if (!get_real(c).iszero() || !get_imag(c).iszero())
+        throw std::domain_error("Error: complex LOG undefined.  Zero constant part of a nonzero DA vector.");
+    std::complex<DAVector<T>> res = c;
+    get_real(res).reset_const(static_cast<T>(-std::numeric_limits<double>::infinity()));
+    get_imag(res).reset_const(T{});
     return res;
 }
 
+// asin, acos, asinh, acosh, atan, atanh: at a branch point the derivative is infinite, and
+// the composed formula serves constant arguments.
+
 template<class T>
 std::complex<DAVector<T>> asin(const std::complex<DAVector<T>>& c) {
-    if constexpr (std::is_same<T, double>::value) {
-        const CNDA s = sqrt((1.0 - c) * (1.0 + c));
-        const CD s0 = con_of(s), z0 = con_of(c);
-        if (s0 != 0.0) {
-            const CD w0 = log_with_inverse(CD(0, 1) * z0 + s0, s0 - CD(0, 1) * z0);
-            return from_derivative(c, s, CD(0, -1) * w0);
-        }
-    }
-    const std::complex<double> ui(0.0, 1.0);
-    return -ui * log(ui * c + sqrt(1.0 - c * c));
+    const CDA<T> w = add(T{1}, neg(c)) * add(T{1}, c);
+    if (zero(con_of(w))) return neg(times_i(log(times_i(c) + sqrt(w))));
+    const Cx<T> s0 = c_sqrt(con_of(w)), z0 = con_of(c);
+    const Cx<T> w0 = log_with_inverse(Cx<T>{s0.re - z0.im, s0.im + z0.re}, Cx<T>{s0.re + z0.im, s0.im - z0.re});
+    return from_derivative(c, inverse_sqrt(w), Cx<T>{w0.im, -w0.re});
 }
 
 template<class T>
 std::complex<DAVector<T>> acos(const std::complex<DAVector<T>>& c) {
-    if constexpr (std::is_same<T, double>::value) {
-        const CNDA s = sqrt((1.0 - c) * (1.0 + c));
-        const CD s0 = con_of(s), z0 = con_of(c);
-        if (s0 != 0.0) {
-            const CD w0 = log_with_inverse(CD(0, 1) * z0 + s0, s0 - CD(0, 1) * z0);
-            return from_derivative(-1.0 * c, s, std::acos(0.0) + CD(0, 1) * w0);
-        }
-    }
-    const std::complex<double> ui(0.0, 1.0);
     const double half_pi = 1.57079632679489661923132169163975144209858469968755291048;
-    return DAVector<T>(half_pi) + ui * log(ui * c + sqrt(1.0 - c * c));
+    return add(static_cast<T>(half_pi), neg(asin(c)));
 }
 
 template<class T>
 std::complex<DAVector<T>> atan(const std::complex<DAVector<T>>& c) {
-    if constexpr (std::is_same<T, double>::value) {
-        const CD a = con_of(1.0 - CD(0, 1) * c), b = con_of(1.0 + CD(0, 1) * c);
-        if (a != 0.0 && b != 0.0)
-            return from_derivative(c, (1.0 - CD(0, 1) * c) * (1.0 + CD(0, 1) * c), CD(0, 0.5) * (std::log(a) - std::log(b)));
-    }
-    const std::complex<double> ui(0.0, 1.0);
-    return ui * (log(1.0 - ui * c) - log(1.0 + ui * c)) / 2.0;
+    const CDA<T> a = add(T{1}, neg(times_i(c))), b = add(T{1}, times_i(c));
+    const Cx<T> a0 = con_of(a), b0 = con_of(b);
+    if (zero(a0) || zero(b0)) return times_i(log(a) - log(b)) / 2.0;
+    const Cx<T> la = c_log(a0), lb = c_log(b0);
+    return from_derivative(c, inverse(a * b), Cx<T>{(lb.im - la.im) / T{2}, (la.re - lb.re) / T{2}});
 }
 
 template<class T>
 std::complex<DAVector<T>> asinh(const std::complex<DAVector<T>>& c) {
-    if constexpr (std::is_same<T, double>::value) {
-        const CNDA s = sqrt(c * c + 1.0);
-        const CD s0 = con_of(s), z0 = con_of(c);
-        if (s0 != 0.0) {
-            return from_derivative(c, s, log_with_inverse(z0 + s0, s0 - z0));
-        }
-    }
-    return log(c + sqrt(c * c + 1.0));
+    const CDA<T> w = add(T{1}, c * c);
+    if (zero(con_of(w))) return log(c + sqrt(w));
+    const Cx<T> s0 = c_sqrt(con_of(w)), z0 = con_of(c);
+    return from_derivative(c, inverse_sqrt(w), log_with_inverse(Cx<T>{s0.re + z0.re, s0.im + z0.im},
+                                                  Cx<T>{s0.re - z0.re, s0.im - z0.im}));
 }
 
 template<class T>
 std::complex<DAVector<T>> acosh(const std::complex<DAVector<T>>& c) {
     // sqrt(c - 1) sqrt(c + 1), not sqrt(c^2 - 1): the standard branch, with real part >= 0
-    const std::complex<DAVector<T>> s = sqrt(c - 1.0) * sqrt(c + 1.0);
-    if constexpr (std::is_same<T, double>::value) {
-        // at a branch point the derivative is infinite: keep the composed formula
-        if (con_of(s) != 0.0) return from_derivative(c, s, std::acosh(con_of(c)));
-    }
-    return log(c + s);
+    const CDA<T> a = add(T{-1}, c), b = add(T{1}, c);
+    const Cx<T> z0 = con_of(c), a0 = con_of(a), b0 = con_of(b);
+    if (zero(a0) || zero(b0)) return log(c + sqrt(a) * sqrt(b));
+    const Cx<T> p = c_sqrt(a0), q = c_sqrt(b0);
+    const Cx<T> w0 = {z0.re + p.re * q.re - p.im * q.im, z0.im + p.re * q.im + p.im * q.re};
+    return from_derivative(c, inverse_sqrt(a) * inverse_sqrt(b), c_log(w0));
 }
 
 template<class T>
 std::complex<DAVector<T>> atanh(const std::complex<DAVector<T>>& c) {
-    if constexpr (std::is_same<T, double>::value) {
-        const CD a = con_of(1.0 + c), b = con_of(1.0 - c);
-        if (a != 0.0 && b != 0.0)
-            return from_derivative(c, (1.0 - c) * (1.0 + c), 0.5 * (std::log(a) - std::log(b)));
-    }
-    return (log(1.0 + c) - log(1.0 - c)) / 2.0;
+    const CDA<T> a = add(T{1}, c), b = add(T{1}, neg(c));
+    const Cx<T> a0 = con_of(a), b0 = con_of(b);
+    if (zero(a0) || zero(b0)) return (log(a) - log(b)) / 2.0;
+    const Cx<T> la = c_log(a0), lb = c_log(b0);
+    return from_derivative(c, inverse(a * b), Cx<T>{(la.re - lb.re) / T{2}, (la.im - lb.im) / T{2}});
 }
 
 // Complex pow helpers — template
@@ -595,10 +634,9 @@ template<class T>
 std::complex<DAVector<T>> pow(const std::complex<DAVector<T>>& v, double order) {
     if (std::floor(order) == order)
         return pow(v, static_cast<int>(order));
-    if constexpr (std::is_same<T, double>::value) {
-        const CD v0 = con_of(v);
-        if (v0 != 0.0) return cpow_by_order(v, order, std::pow(v0, order));
-    }
+    const T a = static_cast<T>(order);
+    const Cx<T> v0 = con_of(v);
+    if (!zero(v0)) return cpow(v, a, c_pow(v0, a));
     return exp(DAVector<T>(order) * log(v));
 }
 
@@ -738,26 +776,12 @@ SDA tan(const SDA& v) {
 // ===========================================================================
 // atan (SDA)
 // ===========================================================================
-SDA atan(const SDA& v) {
-    SymEngine::Expression da_cons = v.con();
-    SDA da_high = (v - da_cons) / (v * da_cons + 1.0);
-    SDA result(SymEngine::Expression(SymEngine::atan(da_cons.get_basic())));
-    SDA da_high2 = da_high * da_high;
-    for (double i = 1.0, j = -1.0; i < v.order() + 1; i += 2.0) {
-        j *= -1.0;
-        result += da_high * SymEngine::Expression(j / i);
-        da_high *= da_high2;
-    }
-    return result;
-}
+SDA atan(const SDA& v) { return atan_impl(v); }
 
 // ===========================================================================
 // asin (SDA)
 // ===========================================================================
-SDA asin(const SDA& v) {
-    SDA x = v / (1.0 + sqrt(1.0 - v * v));
-    return 2.0 * atan(x);
-}
+SDA asin(const SDA& v) { return asin_impl(v); }
 
 // ===========================================================================
 // acos (SDA)
@@ -823,9 +847,7 @@ SDA cosh(const SDA& v) {
 // ===========================================================================
 // tanh (SDA)
 // ===========================================================================
-SDA tanh(const SDA& v) {
-    return sinh(v) / cosh(v);
-}
+SDA tanh(const SDA& v) { return tanh_impl(v); }
 
 // ===========================================================================
 // pow (SDA, int)
@@ -860,26 +882,9 @@ SDA pow(const SDA& v, double order) {
 }
 
 // ===========================================================================
-// erf (SDA) — mirrors the reference sda.cc implementation
-// Uses: erf(cc + ada) = coef * integral(exp(-t^2)) substituting ada for t,
-// plus erf(cc) as constant term.
+// erf (SDA)
 // ===========================================================================
-SDA erf(const SDA& v) {
-    const double coef = 1.1283791670955125585607; // 2/sqrt(pi)
-    using E = SymEngine::Expression;
-    E cons = v.con();
-
-    // Build SDA base variable for variable 0: constant cons, linear term 1
-    // This mirrors da[0] in the reference (the 0-th base vector), built in the
-    // current env rather than taken from the default env's global da::base.
-    SDA da0 = cons + da_base(0);    // Expression + NDA -> SDA via interop.h
-    SDA dal = exp(-1.0 * da0 * da0);
-    dal = da_int(dal, 0u);
-    SDA ada = v - cons;             // SDA - Expression
-    SDA da_erf_result;
-    da_substitute(dal, 0u, ada, da_erf_result);
-    return da_erf_result * coef + SDA(E(SymEngine::erf(cons.get_basic())));
-}
+SDA erf(const SDA& v) { return erf_impl(v); }
 
 // ===========================================================================
 // abs(complex<SDA>) — symbolic magnitude: sqrt(re^2 + im^2) as SDA

@@ -126,49 +126,7 @@ inline SDA operator/(const SDA& a, const NDA& b) {
 // ===========================================================================
 
 /**
- * @brief Evaluate an SDA at given symbol values, producing an NDA.
- *
- * Each symbolic coefficient is evaluated numerically using SymEngine's
- * eval_double.  The result NDA is allocated in the SAME env as the SDA.
- *
- * @param src     Symbolic DA vector to evaluate.
- * @param values  Map from SymEngine::RCP<Basic> (symbol) -> double.
- * @return NDA with the same length, each coefficient = numeric value.
- */
-inline NDA evaluate(const SDA& src,
-                    const SymEngine::map_basic_basic& values) {
-    using E = SymEngine::Expression;
-    DAEnv* env = src.env_;
-    Pool<E>& epool = env->template pool<E>();
-    Pool<double>& dpool = env->template pool<double>();
-
-    NDA res;
-    if (res.env_ != env) {
-        res.env_->template pool<double>().free(res.slot_);
-        res.env_ = env;
-        res.slot_ = dpool.alloc();
-    }
-
-    unsigned len = epool.len(src.slot_);
-    const E* src_ptr = epool.slot(src.slot_);
-    double* dst_ptr = dpool.slot(res.slot_);
-
-    // Zero fill
-    unsigned full_len = dpool.full_len();
-    for (unsigned i = 0; i < full_len; ++i)
-        dst_ptr[i] = 0.0;
-
-    // Evaluate each coefficient
-    for (unsigned i = 0; i < len; ++i) {
-        E ev = src_ptr[i].subs(values);
-        dst_ptr[i] = SymEngine::eval_double(*ev.get_basic());
-    }
-    dpool.set_len(res.slot_, len);
-    return res;
-}
-
-/**
- * @brief Evaluate using eval_funs (LambdaRealDoubleVisitor) for efficiency.
+ * @brief Evaluate with one LambdaRealDoubleVisitor for all coefficients.
  *
  * @param src     Symbolic DA vector.
  * @param vars    Ordered list of symbolic variables (RCP<Basic>).
@@ -198,15 +156,63 @@ inline NDA evaluate(const SDA& src,
     for (unsigned i = 0; i < full_len; ++i)
         dst_ptr[i] = 0.0;
 
-    // Build one visitor per coefficient and evaluate
+    // One visitor for all coefficients. They share many subexpressions: each is evaluated once (cse).
+    SymEngine::vec_basic exprs;
+    for (unsigned i = 0; i < len; ++i) exprs.push_back(src_ptr[i].get_basic());
+    SymEngine::LambdaRealDoubleVisitor visitor;
+    visitor.init(vars, exprs, true);
+    visitor.call(dst_ptr, inputs.data());
+    dpool.set_len(res.slot_, len);
+    return res;
+}
+
+/**
+ * @brief Evaluate an SDA at given symbol values, producing an NDA.
+ *
+ * Each symbolic coefficient is evaluated numerically using SymEngine's
+ * LambdaRealDoubleVisitor.  The result NDA is allocated in the SAME env as the SDA.
+ *
+ * @param src     Symbolic DA vector to evaluate.
+ * @param values  Map from SymEngine::RCP<Basic> (symbol) -> double.
+ * @return NDA with the same length, each coefficient = numeric value.
+ */
+inline NDA evaluate(const SDA& src,
+                    const SymEngine::map_basic_basic& values) {
+    // Values for plain symbols: evaluate shared subexpressions once
+    std::vector<SymEngine::RCP<const SymEngine::Basic>> vars;
+    std::vector<double> inputs;
+    for (const auto& kv : values) {
+        if (!SymEngine::is_a<SymEngine::Symbol>(*kv.first)) break;
+        vars.push_back(kv.first);
+        inputs.push_back(SymEngine::eval_double(*kv.second));
+    }
+    if (vars.size() == values.size()) return evaluate(src, vars, inputs);
+
+    using E = SymEngine::Expression;
+    DAEnv* env = src.env_;
+    Pool<E>& epool = env->template pool<E>();
+    Pool<double>& dpool = env->template pool<double>();
+
+    NDA res;
+    if (res.env_ != env) {
+        res.env_->template pool<double>().free(res.slot_);
+        res.env_ = env;
+        res.slot_ = dpool.alloc();
+    }
+
+    unsigned len = epool.len(src.slot_);
+    const E* src_ptr = epool.slot(src.slot_);
+    double* dst_ptr = dpool.slot(res.slot_);
+
+    // Zero fill
+    unsigned full_len = dpool.full_len();
+    for (unsigned i = 0; i < full_len; ++i)
+        dst_ptr[i] = 0.0;
+
+    // Evaluate each coefficient
     for (unsigned i = 0; i < len; ++i) {
-        if (da::is_zero(src_ptr[i])) {
-            dst_ptr[i] = 0.0;
-        } else {
-            SymEngine::LambdaRealDoubleVisitor visitor;
-            visitor.init(vars, {src_ptr[i].get_basic()});
-            dst_ptr[i] = visitor.call(inputs);
-        }
+        E ev = src_ptr[i].subs(values);
+        dst_ptr[i] = SymEngine::eval_double(*ev.get_basic());
     }
     dpool.set_len(res.slot_, len);
     return res;
