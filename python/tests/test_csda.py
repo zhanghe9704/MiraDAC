@@ -68,7 +68,8 @@ def test_arithmetic_cross_check(env32):
 @pytest.mark.parametrize("fn, cons", [
     ("exp", (0.5, 0.3)), ("sqrt", (0.5, 0.3)), ("log", (0.5, 0.3)),
     ("asin", (0.3, 0.2)), ("acos", (0.3, 0.2)), ("atan", (0.3, 0.2)),
-    ("asinh", (0.5, 0.3)), ("atanh", (0.5, 0.3)), ("acosh", (1.5, 0.2))])
+    ("asinh", (0.5, 0.3)), ("atanh", (0.5, 0.3)), ("acosh", (1.5, 0.2)),
+    ("acosh", (-1.5, 0.2))])
 def test_function_cross_check(env32, fn, cons):
     b1, c1 = da.symbols("b1 c1")
     z = make_csda(cons[0], b1, 0.0, cons[1], c1, 0.0)

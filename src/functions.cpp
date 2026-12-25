@@ -546,14 +546,13 @@ std::complex<DAVector<T>> asinh(const std::complex<DAVector<T>>& c) {
 
 template<class T>
 std::complex<DAVector<T>> acosh(const std::complex<DAVector<T>>& c) {
+    // sqrt(c - 1) sqrt(c + 1), not sqrt(c^2 - 1): the standard branch, with real part >= 0
+    const std::complex<DAVector<T>> s = sqrt(c - 1.0) * sqrt(c + 1.0);
     if constexpr (std::is_same<T, double>::value) {
-        const CNDA s = sqrt((c - 1.0) * (c + 1.0));
-        const CD s0 = con_of(s), z0 = con_of(c);
-        if (s0 != 0.0) {
-            return from_derivative(c, s, log_with_inverse(z0 + s0, z0 - s0));
-        }
+        // at a branch point the derivative is infinite: keep the composed formula
+        if (con_of(s) != 0.0) return from_derivative(c, s, std::acosh(con_of(c)));
     }
-    return log(c + sqrt(c * c - 1.0));
+    return log(c + s);
 }
 
 template<class T>

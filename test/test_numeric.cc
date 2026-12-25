@@ -722,11 +722,20 @@ TEST_CASE("atan2 and complex functions on the axes and at branch points", "[nume
         CHECK(std::abs(lin(r) - Z(0, -0.25)) < 1e-15);
         CHECK(da::sqrt(C(zero, zero)).real().iszero());
 
-        // Constant parts where z + sqrt(z^2 - 1) and the like cancel. For Re z < 0, acosh is the
-        // negative of std::acosh (log(z + sqrt(z^2 - 1)) with the principal square root).
-        CHECK(std::abs(con(da::acosh(C(-1e6 + t, NDA(1.0)))) + std::acosh(Z(-1e6, 1))) < 1e-9);
+        // Constant parts where z + sqrt(z^2 + 1) and the like cancel
+        CHECK(std::abs(con(da::acosh(C(-1e6 + t, NDA(1.0)))) - std::acosh(Z(-1e6, 1))) < 1e-9);
         CHECK(std::abs(con(da::asinh(C(-1e6 + t, NDA(1.0)))) - std::asinh(Z(-1e6, 1))) < 1e-9);
         CHECK(std::abs(con(da::asin(C(0.5 + t, NDA(1e6)))) - std::asin(Z(0.5, 1e6))) < 1e-9);
+
+        // acosh has the standard branch in every quadrant and on the axes, and its slope
+        // 1 / (sqrt(z - 1) sqrt(z + 1)) has the matching sign
+        for (Z z : {Z(2, 0), Z(-2, 0), Z(0.5, 0), Z(-0.5, 0), Z(0, 2), Z(0, -2),
+                    Z(1, 1), Z(-1, 1), Z(-1, -1), Z(1, -1)}) {
+            INFO("acosh at " << z);
+            C w = da::acosh(C(z.real() + t, NDA(z.imag())));
+            CHECK(std::abs(con(w) - std::acosh(z)) < 1e-14);
+            CHECK(std::abs(lin(w) * std::sqrt(z - 1.0) * std::sqrt(z + 1.0) - 1.0) < 1e-14);
+        }
 
         // Constant arguments at a branch point
         CHECK(std::abs(con(da::asin(C(NDA(1.0), zero))) - pi / 2) < 1e-15);
