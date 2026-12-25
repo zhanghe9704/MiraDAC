@@ -469,6 +469,33 @@ void ad_mult(Layout& layout, Pool<T>& pool,
 }
 
 // ===========================================================================
+// solve_one_plus_x  (in place: f with (1 + x) f = r; f holds r on entry)
+//
+// x[0] must be 0; f must hold full_len coefficients. Monomials are sorted by
+// order, so f[i] is final when the loop reaches it. Summing the powers of x gives
+// the same series, but its large terms cancel and lose digits at high order.
+//
+// Numeric only. Symbolic coefficients have no roundoff, and this recurrence nests
+// their expressions, so ad_c_div and ad_log keep the power series for them.
+// ===========================================================================
+static void solve_one_plus_x(const Layout& layout, const double* x, unsigned lx, double* f)
+{
+    const unsigned int* oi   = layout.order_index();
+    unsigned int**      pidx = layout.prdidx();
+    unsigned gnd = layout.max_order();
+
+    for (unsigned j = 1; j < lx; ++j) f[j] -= f[0] * x[j];
+    unsigned ord = 1;
+    for (unsigned i = 1; i < oi[gnd]; ++i) {
+        if (oi[ord+1] <= i) ++ord;
+        if (f[i] == 0.0) continue;
+        unsigned M = std::min(oi[gnd-ord+1], lx);
+        for (unsigned j = 1; j < M; ++j)
+            f[pidx[i][j]] -= f[i] * x[j];
+    }
+}
+
+// ===========================================================================
 // ad_c_div  (ivret = c / iv;  port of ad_c_div from tpsa_extend.cc)
 // ===========================================================================
 template<class T>
@@ -477,6 +504,26 @@ void ad_c_div(Layout& layout, Pool<T>& pool,
 {
     if (scalar_is_near_zero(c)) {
         ad_reset(layout, pool, ivret);
+        return;
+    }
+
+    if constexpr (std::is_same_v<T, double>) {
+        // iv = x0 (1 + x)
+        TempSlot<T> ix(pool);
+        ad_copy(layout, pool, iv, ix);
+        T* x = pool.slot(ix);
+        const T inv = 1.0 / x[0];
+        const unsigned lx = pool.len(ix);
+        for (unsigned k = 1; k < lx; ++k) x[k] *= inv;
+        x[0] = 0.0;
+
+        const unsigned full = layout.full_len();
+        ad_reset(layout, pool, ivret);
+        T* f = pool.slot(ivret);
+        f[0] = 1.0;
+        solve_one_plus_x(layout, x, lx, f);
+        for (unsigned k = 0; k < full; ++k) f[k] *= inv * c;
+        pool.set_len(ivret, full);
         return;
     }
 
@@ -743,6 +790,32 @@ void ad_log(Layout& layout, Pool<T>& pool, unsigned iv, unsigned iret)
     T x0   = pool.slot(iv)[0];
     T logx0 = scalar_log(x0);
     unsigned gnd = layout.max_order();
+
+    if constexpr (std::is_same_v<T, double>) {
+        // iv = x0 (1 + x). With E multiplying each monomial by its order,
+        // g = log(1 + x) satisfies (1 + x) E g = E x.
+        TempSlot<T> ix(pool);
+        ad_copy(layout, pool, iv, ix);
+        ad_div_c(layout, pool, ix, x0);
+        T* x = pool.slot(ix);
+        x[0] = 0.0;
+        const unsigned lx = pool.len(ix);
+
+        const unsigned int* oi = layout.order_index();
+        ad_reset(layout, pool, iret);
+        T* g = pool.slot(iret);
+        for (unsigned ord = 1; ord <= gnd; ++ord)
+            for (unsigned k = oi[ord]; k < std::min(oi[ord+1], lx); ++k) g[k] = ord * x[k];
+        solve_one_plus_x(layout, x, lx, g);
+        for (unsigned ord = 2; ord <= gnd; ++ord)
+            for (unsigned k = oi[ord]; k < oi[ord+1]; ++k) g[k] /= ord;
+        g[0] = logx0;
+
+        unsigned len = layout.full_len();
+        while (len > 1 && scalar_is_near_zero(g[len-1])) --len;
+        pool.set_len(iret, len);
+        return;
+    }
 
     TempSlot<T> itmp(pool);
     TempSlot<T> ip(pool);
