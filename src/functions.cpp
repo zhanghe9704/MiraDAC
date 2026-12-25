@@ -118,9 +118,9 @@ NDA cos(const NDA& v) {
 // ===========================================================================
 // Multiply (or divide) each monomial by its order; the constant term becomes 0.
 //
-// For g = F(v) this operator E gives E g = F'(v) E v. atan, tanh and erf evaluate the
-// right-hand side and divide by the order. Summing a series in v, or dividing sinh by
-// cosh, forms large terms that cancel, and loses digits at high order.
+// For g = F(v) this operator E gives E g = F'(v) E v. atan, atanh, tanh and erf evaluate
+// the right-hand side and divide by the order. Summing a series in v, or dividing sinh
+// by cosh, forms large terms that cancel, and loses digits at high order.
 // ===========================================================================
 static void mult_by_order(NDA& v) {
     const unsigned int* oi = v.env_->layout().order_index();
@@ -269,7 +269,11 @@ NDA atanh(const NDA& v) {
     double cons = static_cast<double>(v.con());
     if (cons <= -1.0 || cons >= 1.0)
         throw std::domain_error("Error in ATANH: the constant part of the DA vector should be in (-1,1).");
-    return log((1.0 + v) / (1.0 - v)) / 2.0;
+    NDA res = v;
+    mult_by_order(res);
+    res = res / (1.0 - v * v);
+    div_by_order(res, std::atanh(cons));
+    return res;
 }
 
 // ===========================================================================

@@ -575,7 +575,7 @@ TEST_CASE("division and log and sqrt keep their digits at high order", "[numeric
 // f(b0 + b1 s + b2 s^2) with s the sum of all variables: the coefficients of order k are
 // those of s^k in one variable (from 90-digit arithmetic) times a multinomial coefficient.
 // These functions summed a series, or divided large ones, whose terms cancel.
-TEST_CASE("exp, tanh, erf, atan and negative powers keep their digits at high order", "[numeric]") {
+TEST_CASE("exp, tanh, erf, atan, atanh and negative powers keep their digits at high order", "[numeric]") {
     const int cases[][2] = {{3, 10}, {2, 16}, {1, 24}};   // {variables, order}
     struct Row {
         const char* name;
@@ -592,6 +592,8 @@ TEST_CASE("exp, tanh, erf, atan and negative powers keep their digits at high or
          {-17.746554956865159, 371.86107057093837, 18618.540136493979}},
         {"atan", 1, -6, -1, [](const NDA& v) { return da::atan(v); },
          {-241028.525, 427010895.0, 53968492125984.375}},
+        {"atanh", -0.4, 1, 0.6, [](const NDA& v) { return da::atanh(v); },
+         {0.042076656031432654, 0.21213517078718131, 0.21512873922478517}},
         {"pow", 1, -1.75, 0.875, [](const NDA& v) { return da::pow(v, -8); },
          {567823.40250396729, 10235006.065582165, 7247658.6266938038}},
     };
@@ -619,7 +621,7 @@ TEST_CASE("exp, tanh, erf, atan and negative powers keep their digits at high or
 
             // Exact zeros of the odd functions, and large arguments.
             NDA x = da::da_base(0);
-            for (const NDA& f : {da::tanh(x), da::atan(x), da::erf(x)})
+            for (const NDA& f : {da::tanh(x), da::atan(x), da::atanh(x), da::erf(x)})
                 CHECK(f.n_element() == (order + 1) / 2);
             CHECK(da::tanh(800.0 + s).con() == 1.0);
             CHECK(da::tanh(-800.0 + s).con() == -1.0);
