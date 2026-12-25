@@ -629,3 +629,109 @@ TEST_CASE("exp, tanh, erf, atan, atanh and negative powers keep their digits at 
         da::da_clear();
     }
 }
+
+// As above, for z = x + i y with x and y quadratic in s. Some arguments are next to the
+// branch cut, where the composed formulas divided by a nearly vanishing constant part.
+TEST_CASE("atan2 and complex functions keep their digits at high order", "[numeric]") {
+    using C = std::complex<NDA>;
+    using Z = std::complex<double>;
+    const int cases[][2] = {{3, 10}, {2, 16}, {1, 24}};   // {variables, order}
+    struct Row {
+        const char* name;
+        double x[3], y[3];
+        C (*f)(const C&);
+        Z ref[3];                                         // coefficient of s^order, per case
+    };
+    const Row rows[] = {
+        {"atan2", {-1, 0.5, 0.8}, {-1e-3, -1, 0.4}, [](const C& z) { return C(da::atan2(z.imag(), z.real()), NDA(0.0)); },
+         {{-0.17187142598310342, 0.0}, {-0.11382392491152659, 0.0}, {0.26103886780994336, 0.0}}},
+        {"atan2", {-6, 1, 0.5}, {-0.5, 1, -1}, [](const C& z) { return C(da::atan2(z.imag(), z.real()), NDA(0.0)); },
+         {{-7.051348062699555e-8, 0.0}, {-2.2673580967315122e-7, 0.0}, {4.455717467356846e-10, 0.0}}},
+        {"exp", {-6, 1, 0.5}, {-0.5, 1, -1}, [](const C& z) { return da::exp(z); },
+         {{-5.4964881035239691e-5, -2.452072980930424e-6}, {2.1857811762212832e-7, 9.4567175697439759e-8}, {-3.1323100099195472e-11, -1.474431009834219e-12}}},
+        {"log", {-1, 0.5, 0.8}, {-1e-3, -1, 0.4}, [](const C& z) { return da::log(z); },
+         {{0.25146588109137539, -0.17187142598310342}, {-0.33523161422742314, -0.11382392491152659}, {0.49274510827737596, 0.26103886780994336}}},
+        {"log", {-6, 1, 0.5}, {-0.5, 1, -1}, [](const C& z) { return da::log(z); },
+         {{5.3658938275221407e-5, -7.051348062699555e-8}, {-1.7200192364428341e-7, -2.2673580967315122e-7}, {3.5396912668079959e-11, 4.455717467356846e-10}}},
+        {"sqrt", {-1, 0.5, 0.8}, {-1e-3, -1, 0.4}, [](const C& z) { return da::sqrt(z); },
+         {{-0.011775776811859386, -0.032306549370013051}, {-0.017262616886906137, 0.025964148894391659}, {0.026725753693171574, -0.028997655714159186}}},
+        {"sqrt", {-6, 1, 0.5}, {-0.5, 1, -1}, [](const C& z) { return da::sqrt(z); },
+         {{-7.3581649347305381e-7, -1.6356495755453482e-5}, {-5.1533557765733401e-8, 4.8301331645034842e-8}, {8.6354682941320082e-11, -1.3666177627188177e-11}}},
+        {"pow2.5", {-1, 0.5, 0.8}, {-1e-3, -1, 0.4}, [](const C& z) { return da::pow(z, 2.5); },
+         {{0.0057851111978992575, -0.0024287659936114128}, {-0.0014897686687200469, -0.00031094138413775672}, {0.00069265462617706972, 0.00020444204339053068}}},
+        {"pow2.5", {1, -1.5, 1}, {0.5, 0.7, -0.3}, [](const C& z) { return da::pow(z, 2.5); },
+         {{-0.087457817123194056, 0.050486806907818952}, {0.059612093303920544, 0.17205612565837679}, {-1.0991049308473219, -0.32277762810209996}}},
+        {"asin", {-6, 1, 0.5}, {-0.5, 1, -1}, [](const C& z) { return da::asin(z); },
+         {{2.2605487428496397e-6, -6.9160217829455119e-5}, {-4.4054544296738999e-7, 2.1337220161852498e-7}, {1.2953896848633641e-9, 2.686055796425431e-10}}},
+        {"acos", {-6, 1, 0.5}, {-0.5, 1, -1}, [](const C& z) { return da::acos(z); },
+         {{-2.2605487428496397e-6, 6.9160217829455119e-5}, {4.4054544296738999e-7, -2.1337220161852498e-7}, {-1.2953896848633641e-9, -2.686055796425431e-10}}},
+        {"atan", {1, -1.5, 1}, {0.5, 0.7, -0.3}, [](const C& z) { return da::atan(z); },
+         {{0.16947236913429491, -0.13486878843742345}, {0.28604268109113029, 0.34934035434468846}, {0.75855404507210781, -1.1553632599869715}}},
+        {"asinh", {-6, 1, 0.5}, {-0.5, 1, -1}, [](const C& z) { return da::asinh(z); },
+         {{-4.1112063768688127e-5, 1.5720344356121835e-6}, {1.2749801333720092e-7, 9.6767402362708257e-8}, {-7.5900698869968062e-11, -5.772572595665089e-11}}},
+        {"acosh", {0.3, 0.4, -0.6}, {-0.9, 0.3, 0.2}, [](const C& z) { return da::acosh(z); },
+         {{-0.0026186130264147264, 0.002461692623454103}, {0.00035411724792969039, 0.00014507895654656855}, {4.7356730688354073e-5, -2.2581429547311531e-5}}},
+        {"atanh", {-6, 1, 0.5}, {-0.5, 1, -1}, [](const C& z) { return da::atanh(z); },
+         {{6.3831159561143631e-5, 6.3583429109598975e-6}, {-1.9017602198862004e-7, -6.415125632620482e-7}, {-7.4791006376734512e-10, 2.3079331352049158e-9}}},
+    };
+    for (int n = 0; n < 3; ++n) {
+        const int nv = cases[n][0], order = cases[n][1];
+        da::da_init(order, nv, 400);
+        {
+            NDA s(0.0);
+            for (int i = 0; i < nv; ++i) s = s + da::da_base(i);
+            auto& layout = da::da_current_env().layout();
+            for (const Row& row : rows) {
+                C g = row.f(C(row.x[0] + row.x[1] * s + row.x[2] * s * s,
+                              row.y[0] + row.y[1] * s + row.y[2] * s * s));
+                double err = 0;
+                for (unsigned i = layout.order_index()[order]; i < layout.full_len(); ++i) {
+                    std::vector<int> c = layout.orders(i);
+                    double m = 1;
+                    int k = 0;
+                    for (int e : c)
+                        for (int j = 1; j <= e; ++j) m *= double(++k) / j;
+                    err = std::max(err, std::abs(Z(g.real().element(c), g.imag().element(c)) / (m * row.ref[n]) - 1.0));
+                }
+                INFO(row.name << ", variables " << nv << ", order " << order);
+                CHECK(err < 5e-12);
+            }
+        }
+        da::da_clear();
+    }
+}
+
+TEST_CASE("atan2 and complex functions on the axes and at branch points", "[numeric]") {
+    using C = std::complex<NDA>;
+    using Z = std::complex<double>;
+    da::da_init(4, 1, 400);
+    {
+        NDA t = da::da_base(0), zero(0.0);
+        auto con = [](const C& z) { return Z(z.real().con(), z.imag().con()); };
+        auto lin = [](const C& z) { return Z(z.real().element({1}), z.imag().element({1})); };
+        const double pi = std::acos(-1.0);
+
+        CHECK(da::atan2(zero + t, -1.0 + t).con() == Approx(pi));
+        CHECK(da::atan2(NDA(-0.0), -1.0 + t).con() == Approx(pi));
+        CHECK(da::atan2(-1.0 + t, zero + t).con() == Approx(-pi / 2));
+        CHECK_THROWS_AS(da::atan2(t, t), std::domain_error);
+
+        // sqrt(-4 + t) = 2i sqrt(1 - t/4), exactly imaginary
+        C r = da::sqrt(C(-4.0 + t, zero));
+        CHECK(con(r) == Z(0, 2));
+        CHECK(std::abs(lin(r) - Z(0, -0.25)) < 1e-15);
+        CHECK(da::sqrt(C(zero, zero)).real().iszero());
+
+        // Constant parts where z + sqrt(z^2 - 1) and the like cancel. For Re z < 0, acosh is the
+        // negative of std::acosh (log(z + sqrt(z^2 - 1)) with the principal square root).
+        CHECK(std::abs(con(da::acosh(C(-1e6 + t, NDA(1.0)))) + std::acosh(Z(-1e6, 1))) < 1e-9);
+        CHECK(std::abs(con(da::asinh(C(-1e6 + t, NDA(1.0)))) - std::asinh(Z(-1e6, 1))) < 1e-9);
+        CHECK(std::abs(con(da::asin(C(0.5 + t, NDA(1e6)))) - std::asin(Z(0.5, 1e6))) < 1e-9);
+
+        // Constant arguments at a branch point
+        CHECK(std::abs(con(da::asin(C(NDA(1.0), zero))) - pi / 2) < 1e-15);
+        CHECK(std::abs(con(da::acos(C(NDA(1.0), zero)))) < 1e-15);
+        CHECK(std::abs(con(da::acosh(C(NDA(1.0), zero)))) < 1e-15);
+    }
+    da::da_clear();
+}

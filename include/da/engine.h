@@ -127,6 +127,12 @@ void ad_exp(Layout& layout, Pool<T>& pool, unsigned iv, unsigned iret);
 template<class T>
 void ad_log(Layout& layout, Pool<T>& pool, unsigned iv, unsigned iret);
 
+/// Complex g with g_0 = 1 and k g_k = sum_{j=1..k} (a j + b (k-j)) u_j g_{k-j} for the
+/// homogeneous parts: g = exp(u) for a = 1, b = 0, and g = (1+u)^a for b = -1.
+/// The constant term of u is not used. The result slots must differ from the input slots.
+void ad_complex_by_order(Layout& layout, Pool<double>& pool, unsigned iu_re, unsigned iu_im,
+                         double a, double b, unsigned ig_re, unsigned ig_im);
+
 template<class T>
 void ad_sin(Layout& layout, Pool<T>& pool, unsigned iv, unsigned iret);
 

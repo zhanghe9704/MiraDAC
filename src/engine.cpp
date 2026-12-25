@@ -531,6 +531,56 @@ static void solve_by_order(const Layout& layout, Pool<double>& pool, unsigned iu
     pool.set_len(ig, len);
 }
 
+// The same recurrence for complex coefficients (see engine.h).
+void ad_complex_by_order(Layout& layout, Pool<double>& pool, unsigned iu_re, unsigned iu_im,
+                         double a, double b, unsigned ig_re, unsigned ig_im)
+{
+    const unsigned int* oi   = layout.order_index();
+    unsigned int**      pidx = layout.prdidx();
+    const unsigned gnd  = layout.max_order();
+    const unsigned full = layout.full_len();
+    // Full-length copies: the two parts of u may have different lengths.
+    TempSlot<double> tr(pool), ti(pool);
+    ad_reset(layout, pool, tr);
+    ad_reset(layout, pool, ti);
+    ad_copy(layout, pool, iu_re, tr);
+    ad_copy(layout, pool, iu_im, ti);
+    const unsigned lu = std::max(pool.len(tr), pool.len(ti));
+    const double *ur = pool.slot(tr), *ui = pool.slot(ti);
+    ad_reset(layout, pool, ig_re);
+    ad_reset(layout, pool, ig_im);
+    double *gr = pool.slot(ig_re), *gi = pool.slot(ig_im);
+
+    gr[0] = 1.0;
+    for (unsigned ou = 1; ou <= gnd; ++ou)
+        for (unsigned j = oi[ou]; j < std::min(oi[ou+1], lu); ++j) {
+            gr[j] = a * ou * ur[j];
+            gi[j] = a * ou * ui[j];
+        }
+    for (unsigned og = 1; og <= gnd; ++og) {
+        for (unsigned i = oi[og]; i < oi[og+1]; ++i) {
+            gr[i] /= og;
+            gi[i] /= og;
+            if (gr[i] == 0.0 && gi[i] == 0.0) continue;
+            for (unsigned ou = 1; ou + og <= gnd; ++ou) {
+                const double w = a * ou + b * og, cr = w * gr[i], ci = w * gi[i];
+                const unsigned end = std::min(oi[ou+1], lu);
+                for (unsigned j = oi[ou]; j < end; ++j) {
+                    const unsigned k = pidx[i][j];
+                    gr[k] += cr * ur[j] - ci * ui[j];
+                    gi[k] += cr * ui[j] + ci * ur[j];
+                }
+            }
+        }
+    }
+    for (unsigned ig : {ig_re, ig_im}) {
+        const double* g = pool.slot(ig);
+        unsigned len = full;
+        while (len > 1 && scalar_is_near_zero(g[len-1])) --len;
+        pool.set_len(ig, len);
+    }
+}
+
 // ===========================================================================
 // ad_c_div  (ivret = c / iv;  port of ad_c_div from tpsa_extend.cc)
 // ===========================================================================
