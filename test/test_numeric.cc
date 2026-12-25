@@ -796,3 +796,22 @@ TEST_CASE("Real vector and complex number: sum and difference", "[numeric]") {
     }
     da::da_clear();
 }
+
+// x^2 + y^2 under- or overflows for these arguments, but the coefficients do not depend on the scale
+TEST_CASE("atan2 of very small and very large arguments", "[numeric]") {
+    da::da_init(3, 2, 200);
+    {
+        const NDA t = da::da_base(0), u = da::da_base(1);
+        const double points[][2] = {{1, 1}, {0, -1}, {-1, 0}, {-0.5, 2}};   // {y, x}
+        for (double scale : {5e-324, 1e-310, 1e-170, 1e170, 1e300}) {
+            for (const auto& p : points) {
+                INFO("scale " << scale << ", y " << p[0] << ", x " << p[1]);
+                const NDA y = p[0] + 0.25 * u, x = p[1] + 0.5 * t;
+                // 4 y and 4 x have integer coefficients: exact also for subnormal scales
+                const NDA d = da::atan2(4.0 * y * scale, 4.0 * x * scale) - da::atan2(y, x);
+                CHECK(d.norm() < 1e-13);
+            }
+        }
+    }
+    da::da_clear();
+}

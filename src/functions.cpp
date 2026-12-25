@@ -10,6 +10,7 @@
 
 #include "da/da.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <limits>
@@ -43,7 +44,12 @@ Cx<double> c_pow(const Cx<double>& z, double p) { return cx(std::pow(cd(z), p));
 
 #ifdef DA_WITH_SYMBOLIC
 using E = SymEngine::Expression;
-E    con_of(const SDA& v) { return v.con(); }
+// A floating-point zero becomes the exact 0, so -0.0 counts as 0 here too
+E    con_of(const SDA& v)
+{
+    const E c = v.con();
+    return SymEngine::is_number_and_zero(*c.get_basic()) ? E(0) : c;
+}
 bool zero(const E& x)     { return is_zero(x); }
 E    s_atan(const E& x)   { return SymEngine::atan(x.get_basic()); }
 E    s_tanh(const E& x)   { return SymEngine::tanh(x.get_basic()); }
@@ -431,10 +437,14 @@ NDA atan2(const NDA& y, const NDA& x) {
         throw std::domain_error("Error: ATAN2 undefined.  Zero constant part for both the DA vectors.");
     // d atan2(y, x) = (x dy - y dx) / (x^2 + y^2) holds on both sides of the negative x axis.
     // The half-angle formulas divide by a vanishing constant part near it.
-    NDA ey = y, ex = x;
+    // Scaling by a power of two is exact and keeps x^2 + y^2 from under- or overflowing.
+    const int e = std::max(-1023, std::min(1023, std::ilogb(std::max(std::abs(cx), std::abs(cy)))));
+    const double scale = std::ldexp(1.0, -e);
+    const NDA sy = y * scale, sx = x * scale;
+    NDA ey = sy, ex = sx;
     mult_by_order(ey);
     mult_by_order(ex);
-    NDA res = (x * ey - y * ex) / (x * x + y * y);
+    NDA res = (sx * ey - sy * ex) / (sx * sx + sy * sy);
     div_by_order(res, std::atan2(cy, cx));
     return res;
 }

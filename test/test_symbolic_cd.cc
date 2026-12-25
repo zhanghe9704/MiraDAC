@@ -566,4 +566,30 @@ TEST_CASE("Symbolic functions agree with the numeric ones at high order", "[symb
     da::da_clear();
 }
 
+// 1 - z has the imaginary part -0.0 here. Like the numeric functions, the symbolic ones
+// must take it as 0, or they end up on the other side of the branch cut.
+TEST_CASE("Symbolic functions take -0.0 as 0 on the branch cuts", "[symbolic]") {
+    da::da_init(3, 1, 400);
+    {
+        const NDA t = da::da_base(0);
+        CSDA (*const fs[])(const CSDA&) = {da::sqrt, da::log, da::asin, da::acos, da::atan,
+                                           da::asinh, da::acosh, da::atanh};
+        CNDA (*const fn[])(const CNDA&) = {da::sqrt, da::log, da::asin, da::acos, da::atan,
+                                           da::asinh, da::acosh, da::atanh};
+        const double points[][2] = {{3, 0.0}, {3, -0.0}, {-3, 0.0}, {-3, -0.0}, {0.0, 3}, {0.0, -3}, {-0.0, -3}};
+        for (const auto& p : points) {
+            const CNDA z(p[0] + t, NDA(p[1]));
+            // not promote(), which turns 0.0 into the exact 0
+            const CSDA sz(SE::Expression(p[0]) + da::promote(t), SDA(SE::Expression(p[1])));
+            for (int k = 0; k < 8; ++k) {
+                INFO("function " << k << " at " << p[0] << " + " << p[1] << " i");
+                const CNDA s = eval_csda(fs[k](sz), {}), n = fn[k](z);
+                CHECK((s.real() - n.real()).norm() < 1e-13);
+                CHECK((s.imag() - n.imag()).norm() < 1e-13);
+            }
+        }
+    }
+    da::da_clear();
+}
+
 #endif // DA_WITH_SYMBOLIC
